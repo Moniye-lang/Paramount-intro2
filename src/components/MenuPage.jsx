@@ -11,6 +11,7 @@ export default function MenuPage() {
   const [activeCategory, setActiveCategory] = useState("all");
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [showScrollTop, setShowScrollTop] = useState(false);
+  const [lightbox, setLightbox] = useState(null); // { url, title }
 
   // Custom image mappings saved via /admin
   const [customImages, setCustomImages] = useState(() => {
@@ -44,16 +45,41 @@ export default function MenuPage() {
     };
   }, []);
 
-  // Merge default menu items with any custom admin image overrides
+  // Close lightbox on Escape key
+  useEffect(() => {
+    const handleKeyDown = (e) => {
+      if (e.key === "Escape") setLightbox(null);
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, []);
+
+  // Merge default menu items with any custom admin image overrides (supporting image & image2)
   const activeMenuItems = useMemo(() => {
     if (!customImages || Object.keys(customImages).length === 0) {
       return MENU_ITEMS;
     }
     return MENU_ITEMS.map((item) => {
-      if (customImages[item.id] !== undefined && customImages[item.id] !== "") {
-        return { ...item, image: customImages[item.id] };
+      const custom = customImages[item.id];
+      let img1 = item.image || "";
+      let img2 = item.image2 || "";
+
+      if (typeof custom === "object" && custom !== null) {
+        if (custom.image !== undefined) img1 = custom.image;
+        if (custom.image2 !== undefined) img2 = custom.image2;
+      } else if (typeof custom === "string" && custom !== "") {
+        img1 = custom;
       }
-      return item;
+
+      if (customImages[`${item.id}_2`]) {
+        img2 = customImages[`${item.id}_2`];
+      }
+
+      return {
+        ...item,
+        image: img1,
+        image2: img2,
+      };
     });
   }, [customImages]);
 
@@ -269,7 +295,12 @@ export default function MenuPage() {
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 sm:gap-6">
                 {filteredItems.map((item) => (
-                  <MenuItemCard key={item.id} item={item} isGrid={true} />
+                  <MenuItemCard
+                    key={item.id}
+                    item={item}
+                    isGrid={true}
+                    onOpenImage={(url, title) => setLightbox({ url, title })}
+                  />
                 ))}
               </div>
             )}
@@ -342,7 +373,12 @@ export default function MenuPage() {
                     className="itemcover flex gap-4 overflow-x-auto no-scrollbar scroll-smooth snap-x snap-mandatory py-2 px-0.5"
                   >
                     {catItems.map((item) => (
-                      <MenuItemCard key={item.id} item={item} isGrid={false} />
+                      <MenuItemCard
+                        key={item.id}
+                        item={item}
+                        isGrid={false}
+                        onOpenImage={(url, title) => setLightbox({ url, title })}
+                      />
                     ))}
                   </div>
                 </section>
@@ -446,6 +482,57 @@ export default function MenuPage() {
         >
           &#8593;
         </button>
+      )}
+
+      {/* High-Resolution Clickable Lightbox Modal */}
+      {lightbox && (
+        <div
+          onClick={() => setLightbox(null)}
+          className="fixed inset-0 z-50 bg-black/90 backdrop-blur-md flex items-center justify-center p-4 sm:p-6 cursor-pointer"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative max-w-3xl w-full bg-[#12141A] border border-[#DFB76C]/40 rounded-3xl p-3 sm:p-4 shadow-2xl shadow-black overflow-hidden cursor-default"
+          >
+            {/* Top Close Button */}
+            <button
+              onClick={() => setLightbox(null)}
+              className="absolute top-4 right-4 z-10 w-9 h-9 rounded-full bg-black/80 hover:bg-black text-white hover:text-[#DFB76C] border border-[#DFB76C]/40 flex items-center justify-center font-bold text-lg transition-colors cursor-pointer"
+              aria-label="Close image preview"
+            >
+              &times;
+            </button>
+
+            {/* High-res Image */}
+            <div className="relative w-full max-h-[75vh] flex items-center justify-center overflow-hidden rounded-2xl bg-black">
+              <img
+                src={lightbox.url}
+                alt={lightbox.title}
+                referrerPolicy="no-referrer"
+                className="max-w-full max-h-[75vh] object-contain rounded-2xl"
+              />
+            </div>
+
+            {/* Dish Info Footer */}
+            <div className="pt-3 px-2 flex items-center justify-between">
+              <div>
+                <h4 className="font-serif font-extrabold text-[#DFB76C] text-base sm:text-lg">
+                  {lightbox.title}
+                </h4>
+                <p className="text-[11px] text-slate-400 uppercase tracking-widest font-semibold">
+                  Paramount Place &bull; Dining & Lounge
+                </p>
+              </div>
+
+              <button
+                onClick={() => setLightbox(null)}
+                className="px-4 py-1.5 rounded-xl bg-gradient-to-r from-[#DFB76C] to-[#C5A059] text-black font-extrabold text-xs uppercase tracking-wider hover:brightness-110 cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

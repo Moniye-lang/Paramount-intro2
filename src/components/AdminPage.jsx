@@ -31,7 +31,7 @@ export default function AdminPage() {
     return trimmed;
   };
 
-  // Image mappings: { [itemId]: url }
+  // Image mappings: { [itemId]: url1, [`${itemId}_2`]: url2 }
   const [images, setImages] = useState(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
@@ -39,13 +39,32 @@ export default function AdminPage() {
       // Merge with default items in menuData
       const initial = {};
       MENU_ITEMS.forEach((item) => {
-        initial[item.id] = parsed[item.id] !== undefined ? parsed[item.id] : (item.image || "");
+        // Image 1
+        let img1 = item.image || "";
+        if (parsed[item.id] !== undefined) {
+          if (typeof parsed[item.id] === "object" && parsed[item.id] !== null) {
+            img1 = parsed[item.id].image || "";
+          } else if (typeof parsed[item.id] === "string") {
+            img1 = parsed[item.id];
+          }
+        }
+        initial[item.id] = img1;
+
+        // Image 2 (for "or" options)
+        let img2 = item.image2 || "";
+        if (parsed[`${item.id}_2`] !== undefined) {
+          img2 = parsed[`${item.id}_2`];
+        } else if (typeof parsed[item.id] === "object" && parsed[item.id]?.image2) {
+          img2 = parsed[item.id].image2;
+        }
+        initial[`${item.id}_2`] = img2;
       });
       return initial;
     } catch {
       const initial = {};
       MENU_ITEMS.forEach((item) => {
         initial[item.id] = item.image || "";
+        initial[`${item.id}_2`] = item.image2 || "";
       });
       return initial;
     }
@@ -54,10 +73,13 @@ export default function AdminPage() {
   // Image load test tracking: { [itemId]: "loaded" | "error" | "testing" }
   const [imageStatus, setImageStatus] = useState({});
 
+  // Which items have 2nd image field expanded
+  const [expandedDual, setExpandedDual] = useState({});
+
   // UI Filters
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("all");
-  const [filterMode, setFilterMode] = useState("all"); // "all" | "missing" | "has_image"
+  const [filterMode, setFilterMode] = useState("all"); // "all" | "missing" | "has_image" | "dual"
 
   // Toast / feedback message
   const [toast, setToast] = useState(null);
@@ -96,12 +118,12 @@ export default function AdminPage() {
   };
 
   // Update single item image URL & auto-save immediately to localStorage
-  const handleImageChange = (id, rawUrl) => {
+  const handleImageChange = (key, rawUrl) => {
     const url = cleanUrl(rawUrl);
     setImages((prev) => {
       const updated = {
         ...prev,
-        [id]: url,
+        [key]: url,
       };
       // Auto-save immediately to localStorage
       try {
@@ -114,12 +136,12 @@ export default function AdminPage() {
     // Reset test status for this item
     setImageStatus((prev) => ({
       ...prev,
-      [id]: url ? "testing" : "empty",
+      [key]: url ? "testing" : "empty",
     }));
   };
 
   // Handle direct file upload from phone or computer
-  const handleFileUpload = (id, file) => {
+  const handleFileUpload = (key, file, label = "image") => {
     if (!file) return;
     if (!file.type.startsWith("image/")) {
       showToast("Please select a valid image file (JPG, PNG, WebP, etc.).", "error");
@@ -149,8 +171,8 @@ export default function AdminPage() {
         ctx.drawImage(img, 0, 0, width, height);
         const dataUrl = canvas.toDataURL("image/jpeg", 0.85);
 
-        handleImageChange(id, dataUrl);
-        showToast("Image uploaded and saved to menu!", "success");
+        handleImageChange(key, dataUrl);
+        showToast(`Uploaded ${label} and saved to menu!`, "success");
       };
       img.onerror = () => {
         showToast("Failed to process image file.", "error");
@@ -161,11 +183,11 @@ export default function AdminPage() {
   };
 
   // Paste from clipboard helper
-  const handlePasteFromClipboard = async (id) => {
+  const handlePasteFromClipboard = async (key) => {
     try {
       const text = await navigator.clipboard.readText();
       if (text) {
-        handleImageChange(id, text);
+        handleImageChange(key, text);
         showToast(`Pasted & saved image URL!`, "success");
       }
     } catch (err) {
@@ -174,21 +196,21 @@ export default function AdminPage() {
   };
 
   // Test single image load
-  const testImageUrl = (id, rawUrl) => {
+  const testImageUrl = (key, rawUrl) => {
     const url = cleanUrl(rawUrl);
     if (!url) {
-      setImageStatus((prev) => ({ ...prev, [id]: "empty" }));
+      setImageStatus((prev) => ({ ...prev, [key]: "empty" }));
       return;
     }
-    setImageStatus((prev) => ({ ...prev, [id]: "testing" }));
+    setImageStatus((prev) => ({ ...prev, [key]: "testing" }));
     const img = new Image();
     img.referrerPolicy = "no-referrer";
     img.src = url;
     img.onload = () => {
-      setImageStatus((prev) => ({ ...prev, [id]: "loaded" }));
+      setImageStatus((prev) => ({ ...prev, [key]: "loaded" }));
     };
     img.onerror = () => {
-      setImageStatus((prev) => ({ ...prev, [id]: "error" }));
+      setImageStatus((prev) => ({ ...prev, [key]: "error" }));
     };
   };
 
@@ -197,7 +219,7 @@ export default function AdminPage() {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(images));
       window.dispatchEvent(new Event("paramount_images_updated"));
-      showToast("Saved to browser! Live menu reflects your new images.", "success");
+      showToast("Saved to browser! Live menu reflects all your images.", "success");
     } catch (err) {
       showToast("Failed to save to browser storage.", "error");
     }
@@ -229,10 +251,12 @@ export default function AdminPage() {
   // Generate full menuData.js file content
   const generateMenuDataCode = () => {
     const updatedItems = MENU_ITEMS.map((item) => {
-      const img = images[item.id] !== undefined ? images[item.id] : item.image || "";
+      const img1 = images[item.id] !== undefined ? images[item.id] : item.image || "";
+      const img2 = images[`${item.id}_2`] !== undefined ? images[`${item.id}_2`] : item.image2 || "";
       return {
         ...item,
-        image: img,
+        image: img1,
+        image2: img2,
       };
     });
 
@@ -312,15 +336,18 @@ export default function AdminPage() {
   const stats = useMemo(() => {
     const total = MENU_ITEMS.length;
     let withImage = 0;
+    let withDualImages = 0;
     MENU_ITEMS.forEach((item) => {
-      const url = images[item.id];
-      if (url && url.trim().length > 0) {
-        withImage++;
-      }
+      const url1 = images[item.id];
+      const url2 = images[`${item.id}_2`];
+      const has1 = url1 && url1.trim().length > 0;
+      const has2 = url2 && url2.trim().length > 0;
+      if (has1 || has2) withImage++;
+      if (has1 && has2) withDualImages++;
     });
     const missing = total - withImage;
     const percentage = total > 0 ? Math.round((withImage / total) * 100) : 0;
-    return { total, withImage, missing, percentage };
+    return { total, withImage, withDualImages, missing, percentage };
   }, [images]);
 
   // Filtered Items for Display
@@ -331,12 +358,17 @@ export default function AdminPage() {
         return false;
       }
 
-      const img = images[item.id] || "";
-      const hasImg = img.trim().length > 0;
+      const img1 = images[item.id] || "";
+      const img2 = images[`${item.id}_2`] || "";
+      const has1 = img1.trim().length > 0;
+      const has2 = img2.trim().length > 0;
+      const hasAny = has1 || has2;
+      const hasDual = has1 && has2;
 
-      // Missing / Has image filter
-      if (filterMode === "missing" && hasImg) return false;
-      if (filterMode === "has_image" && !hasImg) return false;
+      // Filter modes
+      if (filterMode === "missing" && hasAny) return false;
+      if (filterMode === "has_image" && !hasAny) return false;
+      if (filterMode === "dual" && !hasDual) return false;
 
       // Search query
       if (searchQuery.trim()) {
@@ -344,8 +376,12 @@ export default function AdminPage() {
         const matchName = item.name.toLowerCase().includes(q);
         const matchId = item.id.toLowerCase().includes(q);
         const matchCategory = item.category.toLowerCase().includes(q);
-        const matchUrl = img.toLowerCase().includes(q);
-        if (!matchName && !matchId && !matchCategory && !matchUrl) return false;
+        const matchDesc = item.description?.toLowerCase().includes(q);
+        const matchUrl1 = img1.toLowerCase().includes(q);
+        const matchUrl2 = img2.toLowerCase().includes(q);
+        if (!matchName && !matchId && !matchCategory && !matchDesc && !matchUrl1 && !matchUrl2) {
+          return false;
+        }
       }
 
       return true;
@@ -452,11 +488,11 @@ export default function AdminPage() {
                   Paramount Place
                 </h1>
                 <span className="px-2 py-0.5 rounded-full bg-[#DFB76C]/15 border border-[#DFB76C]/40 text-[#DFB76C] text-[10px] font-bold uppercase tracking-wider">
-                  Image Admin
+                  Dual Image Admin
                 </span>
               </div>
               <p className="text-[11px] text-slate-400 hidden sm:block">
-                Upload image files or paste direct URLs &bull; Auto-saves instantly
+                Upload 1 image or 2 split images for "or" dishes &bull; Auto-saves instantly
               </p>
             </div>
           </div>
@@ -527,11 +563,14 @@ export default function AdminPage() {
         <div className="bg-[#12141A] border border-[#DFB76C]/25 rounded-2xl p-4 sm:p-6 shadow-xl relative overflow-hidden">
           <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
             <div>
-              <h2 className="font-serif font-black text-lg sm:text-xl text-white tracking-wide">
-                Menu Image Completion
+              <h2 className="font-serif font-black text-lg sm:text-xl text-white tracking-wide flex items-center gap-2">
+                <span>Menu Media & Image Manager</span>
+                <span className="text-xs font-sans font-bold px-2 py-0.5 rounded-full bg-[#DFB76C]/20 border border-[#DFB76C]/50 text-[#DFB76C]">
+                  Split Images Supported
+                </span>
               </h2>
               <p className="text-xs sm:text-sm text-slate-300 mt-0.5">
-                Upload photos directly (📁 Upload) or paste image URLs for any menu item.
+                Upload photos directly (📁 Upload) or paste URLs. For dishes with "or" / multiple options, add a 2nd image and they automatically share the space!
               </p>
             </div>
 
@@ -544,6 +583,10 @@ export default function AdminPage() {
               <div className="px-3 py-2 rounded-xl bg-[#0E2417] border border-emerald-500/30 text-center">
                 <span className="block text-[10px] font-bold uppercase tracking-wider text-emerald-400">With Images</span>
                 <span className="text-lg font-black text-emerald-300">{stats.withImage}</span>
+              </div>
+              <div className="px-3 py-2 rounded-xl bg-[#1C1A2E] border border-purple-500/30 text-center">
+                <span className="block text-[10px] font-bold uppercase tracking-wider text-purple-300">Dual / Split</span>
+                <span className="text-lg font-black text-purple-200">{stats.withDualImages}</span>
               </div>
               <div className="px-3 py-2 rounded-xl bg-[#291417] border border-amber-500/30 text-center">
                 <span className="block text-[10px] font-bold uppercase tracking-wider text-amber-400">Missing</span>
@@ -569,7 +612,7 @@ export default function AdminPage() {
             <div className="flex items-center gap-2">
               <span className="text-emerald-400 text-sm">⚡</span>
               <span className="text-slate-300">
-                <strong className="text-emerald-300">Auto-saved to this browser:</strong> Your uploaded images immediately display on the menu on this device.
+                <strong className="text-emerald-300">Auto-saved to this browser:</strong> Any image you paste or upload appears immediately on your live menu on this device!
               </span>
             </div>
             <div className="flex items-center gap-2 text-[11px] text-slate-400">
@@ -586,7 +629,7 @@ export default function AdminPage() {
           {/* Secondary Utilities Line */}
           <div className="mt-4 pt-3 border-t border-[#DFB76C]/15 flex items-center justify-between text-xs text-slate-400 flex-wrap gap-2">
             <div className="flex items-center gap-3">
-              <span>💡 <strong className="text-slate-300">Tip:</strong> You can click <strong>📁 Upload</strong> to pick an image from your device, or paste a URL.</span>
+              <span>💡 <strong className="text-slate-300">Tip:</strong> For dishes with "or" options (e.g. Asaro or Plantain), click <strong>+ Add 2nd Image</strong> to split the space side-by-side!</span>
             </div>
             <div className="flex items-center gap-2">
               <button
@@ -631,11 +674,11 @@ export default function AdminPage() {
               )}
             </div>
 
-            {/* Filter Mode Tabs (All / Missing / Has Image) */}
-            <div className="flex items-center p-1 bg-[#08090C] border border-[#DFB76C]/20 rounded-xl w-full sm:w-auto">
+            {/* Filter Mode Tabs */}
+            <div className="flex items-center p-1 bg-[#08090C] border border-[#DFB76C]/20 rounded-xl w-full sm:w-auto overflow-x-auto">
               <button
                 onClick={() => setFilterMode("all")}
-                className={`flex-1 sm:flex-initial px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap ${
                   filterMode === "all"
                     ? "bg-[#DFB76C] text-black shadow-sm"
                     : "text-slate-400 hover:text-white"
@@ -645,7 +688,7 @@ export default function AdminPage() {
               </button>
               <button
                 onClick={() => setFilterMode("missing")}
-                className={`flex-1 sm:flex-initial px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap ${
                   filterMode === "missing"
                     ? "bg-amber-500 text-black shadow-sm"
                     : "text-slate-400 hover:text-amber-400"
@@ -655,13 +698,23 @@ export default function AdminPage() {
               </button>
               <button
                 onClick={() => setFilterMode("has_image")}
-                className={`flex-1 sm:flex-initial px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap ${
                   filterMode === "has_image"
                     ? "bg-emerald-500 text-black shadow-sm"
                     : "text-slate-400 hover:text-emerald-400"
                 }`}
               >
                 Has Image ({stats.withImage})
+              </button>
+              <button
+                onClick={() => setFilterMode("dual")}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap ${
+                  filterMode === "dual"
+                    ? "bg-purple-500 text-black shadow-sm"
+                    : "text-slate-400 hover:text-purple-300"
+                }`}
+              >
+                Split / Dual ({stats.withDualImages})
               </button>
             </div>
           </div>
@@ -703,9 +756,17 @@ export default function AdminPage() {
         {/* Item Cards List */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {filteredItems.map((item) => {
-            const currentUrl = images[item.id] || "";
-            const hasUrl = currentUrl.trim().length > 0;
-            const status = imageStatus[item.id];
+            const currentUrl1 = images[item.id] || "";
+            const currentUrl2 = images[`${item.id}_2`] || "";
+            const hasUrl1 = currentUrl1.trim().length > 0;
+            const hasUrl2 = currentUrl2.trim().length > 0;
+            const isDual = hasUrl1 && hasUrl2;
+            const status1 = imageStatus[item.id];
+            const status2 = imageStatus[`${item.id}_2`];
+
+            // Detect if item name or description mentions "or" or "/"
+            const mentionsOr = /\bor\b|\/|\bwith\b/i.test(item.name) || /\bor\b/i.test(item.description || "");
+            const showDualField = expandedDual[item.id] || hasUrl2 || mentionsOr;
 
             return (
               <div
@@ -714,30 +775,73 @@ export default function AdminPage() {
               >
                 {/* Item Details Top */}
                 <div className="flex items-start gap-3.5">
-                  {/* Thumbnail Preview */}
+                  {/* Thumbnail Preview (Split 50/50 if dual, single if 1) */}
                   <div
-                    onClick={() => hasUrl && setPreviewModalImg(currentUrl)}
-                    className={`relative w-20 h-20 sm:w-24 sm:h-24 rounded-xl overflow-hidden shrink-0 border transition-all ${
-                      hasUrl
-                        ? "border-[#DFB76C]/40 cursor-pointer hover:scale-105"
+                    className={`relative w-24 h-24 sm:w-28 sm:h-28 rounded-xl overflow-hidden shrink-0 border transition-all ${
+                      hasUrl1 || hasUrl2
+                        ? "border-[#DFB76C]/40"
                         : "border-slate-800 bg-[#0C0E14]"
                     }`}
                   >
-                    {hasUrl ? (
-                      <>
+                    {isDual ? (
+                      /* Live Split Preview */
+                      <div className="flex w-full h-full divide-x divide-[#DFB76C]/40 relative">
+                        <div
+                          onClick={() => setPreviewModalImg(currentUrl1)}
+                          className="relative w-1/2 h-full overflow-hidden cursor-pointer group/thumb1"
+                          title="Click to zoom Image 1"
+                        >
+                          <img
+                            src={currentUrl1}
+                            alt={`${item.name} 1`}
+                            loading="lazy"
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover group-hover/thumb1:scale-110 transition-transform duration-200"
+                          />
+                          <div className="absolute inset-0 bg-black/30 opacity-0 group-hover/thumb1:opacity-100 flex items-center justify-center transition-opacity text-[10px] text-white">
+                            🔍 1
+                          </div>
+                        </div>
+
+                        <div
+                          onClick={() => setPreviewModalImg(currentUrl2)}
+                          className="relative w-1/2 h-full overflow-hidden cursor-pointer group/thumb2"
+                          title="Click to zoom Image 2"
+                        >
+                          <img
+                            src={currentUrl2}
+                            alt={`${item.name} 2`}
+                            loading="lazy"
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover group-hover/thumb2:scale-110 transition-transform duration-200"
+                          />
+                          <div className="absolute inset-0 bg-black/30 opacity-0 group-hover/thumb2:opacity-100 flex items-center justify-center transition-opacity text-[10px] text-white">
+                            🔍 2
+                          </div>
+                        </div>
+
+                        <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-10 px-1.5 py-0.5 rounded-full bg-black/90 border border-[#DFB76C]/70 text-[8px] font-black uppercase text-[#DFB76C] pointer-events-none shadow">
+                          OR
+                        </div>
+                      </div>
+                    ) : hasUrl1 || hasUrl2 ? (
+                      /* Live Single Preview */
+                      <div
+                        onClick={() => setPreviewModalImg(hasUrl1 ? currentUrl1 : currentUrl2)}
+                        className="relative w-full h-full overflow-hidden cursor-pointer group/thumb"
+                        title="Click to zoom image"
+                      >
                         <img
-                          src={currentUrl}
+                          src={hasUrl1 ? currentUrl1 : currentUrl2}
                           alt={item.name}
                           loading="lazy"
                           referrerPolicy="no-referrer"
-                          onLoad={() => setImageStatus((prev) => ({ ...prev, [item.id]: "loaded" }))}
-                          onError={() => setImageStatus((prev) => ({ ...prev, [item.id]: "error" }))}
-                          className="w-full h-full object-cover"
+                          className="w-full h-full object-cover group-hover/thumb:scale-105 transition-transform duration-200"
                         />
-                        <div className="absolute inset-0 bg-black/30 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity text-xs font-bold text-white">
-                          🔍
+                        <div className="absolute inset-0 bg-black/30 opacity-0 group-hover/thumb:opacity-100 flex items-center justify-center transition-opacity text-xs font-bold text-white">
+                          🔍 Click to zoom
                         </div>
-                      </>
+                      </div>
                     ) : (
                       /* Monogram fallback */
                       <div className="w-full h-full bg-gradient-to-br from-[#0c0e14] to-[#121c33] flex flex-col items-center justify-center p-1.5 text-center">
@@ -749,19 +853,6 @@ export default function AdminPage() {
                         </span>
                       </div>
                     )}
-
-                    {/* Status Badge Tag */}
-                    <div className="absolute bottom-1 right-1">
-                      {status === "loaded" && (
-                        <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 block border border-black shadow" title="Image loads successfully" />
-                      )}
-                      {status === "error" && (
-                        <span className="w-2.5 h-2.5 rounded-full bg-red-500 block border border-black shadow animate-pulse" title="Error loading image" />
-                      )}
-                      {status === "testing" && (
-                        <span className="w-2.5 h-2.5 rounded-full bg-blue-500 block border border-black shadow animate-ping" title="Testing..." />
-                      )}
-                    </div>
                   </div>
 
                   {/* Text Information */}
@@ -773,6 +864,11 @@ export default function AdminPage() {
                       <span className="text-[10px] uppercase tracking-wider font-bold text-[#DFB76C]/90">
                         {item.category}
                       </span>
+                      {mentionsOr && (
+                        <span className="text-[9px] px-2 py-0.5 rounded-full bg-purple-500/20 border border-purple-500/40 text-purple-300 font-bold uppercase tracking-wider">
+                          "OR" Dish
+                        </span>
+                      )}
                       {item.price && (
                         <span className="text-xs font-extrabold text-[#DFB76C] ml-auto">
                           ₦{item.price.toLocaleString()}
@@ -792,81 +888,169 @@ export default function AdminPage() {
                   </div>
                 </div>
 
-                {/* URL Input Box & Action Controls */}
-                <div className="space-y-1.5 pt-2 border-t border-[#DFB76C]/10">
-                  <div className="flex items-center gap-1.5 flex-wrap sm:flex-nowrap">
-                    <input
-                      type="text"
-                      value={currentUrl}
-                      onChange={(e) => handleImageChange(item.id, e.target.value)}
-                      placeholder="Paste image URL (https://... or /menu/...)"
-                      className="flex-1 min-w-[180px] px-3 py-2 bg-[#08090C] border border-[#DFB76C]/25 rounded-xl text-white text-xs font-mono focus:border-[#DFB76C] focus:outline-none placeholder:text-slate-600 transition-colors"
-                    />
+                {/* Image 1 Controls */}
+                <div className="space-y-2 pt-2 border-t border-[#DFB76C]/10">
+                  <div>
+                    <div className="flex items-center justify-between text-[11px] font-semibold text-slate-300 mb-1">
+                      <span>{showDualField ? "Image 1 (Primary / Option A)" : "Dish Image"}</span>
+                      {status1 === "loaded" && (
+                        <span className="text-emerald-400 text-[10px]">✓ Loaded</span>
+                      )}
+                      {status1 === "error" && (
+                        <span className="text-red-400 text-[10px]">⚠️ Failed to load</span>
+                      )}
+                    </div>
 
-                    {/* Direct File Upload Button */}
-                    <label
-                      title="Upload photo directly from phone or computer"
-                      className="px-2.5 py-2 bg-[#DFB76C]/15 hover:bg-[#DFB76C]/30 border border-[#DFB76C]/40 text-[#DFB76C] rounded-xl text-xs font-bold transition-colors cursor-pointer shrink-0 flex items-center gap-1"
-                    >
-                      <span>📁</span>
-                      <span className="text-[11px]">Upload</span>
+                    <div className="flex items-center gap-1.5 flex-wrap sm:flex-nowrap">
                       <input
-                        type="file"
-                        accept="image/*"
-                        className="hidden"
-                        onChange={(e) => {
-                          const file = e.target.files?.[0];
-                          if (file) handleFileUpload(item.id, file);
-                          e.target.value = "";
-                        }}
+                        type="text"
+                        value={currentUrl1}
+                        onChange={(e) => handleImageChange(item.id, e.target.value)}
+                        placeholder="Paste image URL (https://... or /menu/...)"
+                        className="flex-1 min-w-[170px] px-3 py-1.5 bg-[#08090C] border border-[#DFB76C]/25 rounded-xl text-white text-xs font-mono focus:border-[#DFB76C] focus:outline-none placeholder:text-slate-600 transition-colors"
                       />
-                    </label>
 
-                    {/* Paste Button */}
-                    <button
-                      type="button"
-                      onClick={() => handlePasteFromClipboard(item.id)}
-                      title="Paste from clipboard"
-                      className="px-2.5 py-2 bg-[#1A1E29] hover:bg-[#252B3A] border border-[#DFB76C]/30 text-white rounded-xl text-xs font-bold transition-colors cursor-pointer shrink-0"
-                    >
-                      Paste
-                    </button>
+                      {/* Direct File Upload Button */}
+                      <label
+                        title="Upload image 1 from device"
+                        className="px-2.5 py-1.5 bg-[#DFB76C]/15 hover:bg-[#DFB76C]/30 border border-[#DFB76C]/40 text-[#DFB76C] rounded-xl text-xs font-bold transition-colors cursor-pointer shrink-0 flex items-center gap-1"
+                      >
+                        <span>📁</span>
+                        <span className="text-[11px]">Upload</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            if (file) handleFileUpload(item.id, file, "image 1");
+                            e.target.value = "";
+                          }}
+                        />
+                      </label>
 
-                    {/* Test Button */}
-                    {hasUrl && (
+                      {/* Paste Button */}
                       <button
                         type="button"
-                        onClick={() => testImageUrl(item.id, currentUrl)}
-                        title="Test if image loads"
-                        className="px-2.5 py-2 bg-[#0C1220] hover:bg-[#131C30] border border-blue-500/30 text-blue-300 rounded-xl text-xs font-bold transition-colors cursor-pointer shrink-0"
+                        onClick={() => handlePasteFromClipboard(item.id)}
+                        title="Paste from clipboard"
+                        className="px-2 py-1.5 bg-[#1A1E29] hover:bg-[#252B3A] border border-[#DFB76C]/30 text-white rounded-xl text-xs font-bold transition-colors cursor-pointer shrink-0"
                       >
-                        Test
+                        Paste
                       </button>
-                    )}
 
-                    {/* Clear Button */}
-                    {hasUrl && (
-                      <button
-                        type="button"
-                        onClick={() => handleImageChange(item.id, "")}
-                        title="Clear image"
-                        className="p-2 text-slate-500 hover:text-red-400 rounded-xl hover:bg-red-500/10 transition-colors shrink-0"
-                      >
-                        &times;
-                      </button>
-                    )}
+                      {/* Test Button */}
+                      {hasUrl1 && (
+                        <button
+                          type="button"
+                          onClick={() => testImageUrl(item.id, currentUrl1)}
+                          title="Test if image loads"
+                          className="px-2 py-1.5 bg-[#0C1220] hover:bg-[#131C30] border border-blue-500/30 text-blue-300 rounded-xl text-xs font-bold transition-colors cursor-pointer shrink-0"
+                        >
+                          Test
+                        </button>
+                      )}
+
+                      {/* Clear Button */}
+                      {hasUrl1 && (
+                        <button
+                          type="button"
+                          onClick={() => handleImageChange(item.id, "")}
+                          title="Clear image"
+                          className="p-1.5 text-slate-500 hover:text-red-400 rounded-xl hover:bg-red-500/10 transition-colors shrink-0"
+                        >
+                          &times;
+                        </button>
+                      )}
+                    </div>
                   </div>
 
-                  {/* Status Indicator text */}
-                  {status === "error" && (
-                    <p className="text-[10px] text-red-400 font-medium">
-                      ⚠️ Could not load image from this URL. If using a web link, ensure it is a direct image link (.jpg/.png/.webp), or click 📁 Upload to upload directly from your device.
-                    </p>
-                  )}
-                  {status === "loaded" && (
-                    <p className="text-[10px] text-emerald-400 font-medium">
-                      ✓ Image active and verified!
-                    </p>
+                  {/* Image 2 Controls (for 'or' options) */}
+                  {showDualField ? (
+                    <div className="pt-1.5 border-t border-slate-800">
+                      <div className="flex items-center justify-between text-[11px] font-semibold text-purple-300 mb-1">
+                        <span>Image 2 (Split / Option B for "or" dish)</span>
+                        {status2 === "loaded" && (
+                          <span className="text-emerald-400 text-[10px]">✓ Loaded</span>
+                        )}
+                        {status2 === "error" && (
+                          <span className="text-red-400 text-[10px]">⚠️ Failed to load</span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1.5 flex-wrap sm:flex-nowrap">
+                        <input
+                          type="text"
+                          value={currentUrl2}
+                          onChange={(e) => handleImageChange(`${item.id}_2`, e.target.value)}
+                          placeholder="Paste 2nd option image URL (shares space 50/50)"
+                          className="flex-1 min-w-[170px] px-3 py-1.5 bg-[#08090C] border border-purple-500/30 rounded-xl text-white text-xs font-mono focus:border-purple-400 focus:outline-none placeholder:text-slate-600 transition-colors"
+                        />
+
+                        {/* Direct File Upload Button 2 */}
+                        <label
+                          title="Upload image 2 from device"
+                          className="px-2.5 py-1.5 bg-purple-500/20 hover:bg-purple-500/30 border border-purple-500/40 text-purple-300 rounded-xl text-xs font-bold transition-colors cursor-pointer shrink-0 flex items-center gap-1"
+                        >
+                          <span>📁</span>
+                          <span className="text-[11px]">Upload</span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            className="hidden"
+                            onChange={(e) => {
+                              const file = e.target.files?.[0];
+                              if (file) handleFileUpload(`${item.id}_2`, file, "image 2");
+                              e.target.value = "";
+                            }}
+                          />
+                        </label>
+
+                        {/* Paste Button 2 */}
+                        <button
+                          type="button"
+                          onClick={() => handlePasteFromClipboard(`${item.id}_2`)}
+                          title="Paste from clipboard"
+                          className="px-2 py-1.5 bg-[#1A1E29] hover:bg-[#252B3A] border border-purple-500/30 text-white rounded-xl text-xs font-bold transition-colors cursor-pointer shrink-0"
+                        >
+                          Paste
+                        </button>
+
+                        {/* Test Button 2 */}
+                        {hasUrl2 && (
+                          <button
+                            type="button"
+                            onClick={() => testImageUrl(`${item.id}_2`, currentUrl2)}
+                            title="Test if image 2 loads"
+                            className="px-2 py-1.5 bg-[#0C1220] hover:bg-[#131C30] border border-blue-500/30 text-blue-300 rounded-xl text-xs font-bold transition-colors cursor-pointer shrink-0"
+                          >
+                            Test
+                          </button>
+                        )}
+
+                        {/* Clear Button 2 */}
+                        {hasUrl2 && (
+                          <button
+                            type="button"
+                            onClick={() => handleImageChange(`${item.id}_2`, "")}
+                            title="Clear image 2"
+                            className="p-1.5 text-slate-500 hover:text-red-400 rounded-xl hover:bg-red-500/10 transition-colors shrink-0"
+                          >
+                            &times;
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    /* Button to expand dual image inputs */
+                    <button
+                      type="button"
+                      onClick={() => setExpandedDual((prev) => ({ ...prev, [item.id]: true }))}
+                      className="text-[11px] font-semibold text-[#DFB76C]/80 hover:text-[#DFB76C] flex items-center gap-1 pt-0.5 cursor-pointer"
+                    >
+                      <span>+</span>
+                      <span>Add 2nd Image (Split space for "or" options)</span>
+                    </button>
                   )}
                 </div>
               </div>
@@ -953,13 +1137,13 @@ export default function AdminPage() {
               </button>
             </div>
             <p className="text-xs text-slate-300">
-              Paste your JSON backup object below containing <code>&#123; "item_id": "image_url" &#125;</code>:
+              Paste your JSON backup object below containing <code>&#123; "item_id": "image_url", "item_id_2": "image2_url" &#125;</code>:
             </p>
             <textarea
               rows={8}
               value={jsonInput}
               onChange={(e) => setJsonInput(e.target.value)}
-              placeholder='{ "bf-1": "https://...", "bf-2": "https://..." }'
+              placeholder='{ "bf-1": "https://...", "bf-2_2": "https://..." }'
               className="w-full px-3 py-2 bg-[#08090C] border border-[#DFB76C]/25 rounded-xl text-white text-xs font-mono focus:border-[#DFB76C] focus:outline-none"
             />
             <div className="flex items-center justify-end gap-2">

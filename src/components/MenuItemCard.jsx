@@ -1,12 +1,17 @@
 import React, { useState, useEffect } from "react";
 
-export default function MenuItemCard({ item, isGrid = false }) {
-  const [imgError, setImgError] = useState(false);
+export default function MenuItemCard({ item, isGrid = false, onOpenImage }) {
+  const [img1Error, setImg1Error] = useState(false);
+  const [img2Error, setImg2Error] = useState(false);
 
-  // Reset error whenever item image source updates
+  // Reset errors whenever item images update
   useEffect(() => {
-    setImgError(false);
+    setImg1Error(false);
   }, [item.image]);
+
+  useEffect(() => {
+    setImg2Error(false);
+  }, [item.image2]);
 
   // Format price
   const priceDisplay = item.priceRange
@@ -15,7 +20,12 @@ export default function MenuItemCard({ item, isGrid = false }) {
     ? `₦${item.price.toLocaleString()}`
     : null;
 
-  const hasValidImage = Boolean(item.image) && !imgError;
+  const img1 = item.image || "";
+  const img2 = item.image2 || "";
+  const hasImg1 = Boolean(img1) && !img1Error;
+  const hasImg2 = Boolean(img2) && !img2Error;
+  const isDual = hasImg1 && hasImg2;
+  const hasAnyImage = hasImg1 || hasImg2;
 
   return (
     <article
@@ -29,20 +39,81 @@ export default function MenuItemCard({ item, isGrid = false }) {
       <div>
         {/* .innerbox visual container */}
         <div className="innerbox relative w-full h-32 sm:h-36 rounded-xl overflow-hidden bg-[#0c0e14] border border-[#DFB76C]/20 flex items-center justify-center select-none group-hover:border-[#DFB76C]/40 transition-colors">
-          {hasValidImage ? (
-            /* Real uploaded image */
-            <>
+          {isDual ? (
+            /* Dual Layout: Two images sharing the space 50/50 */
+            <div className="flex w-full h-full divide-x divide-[#DFB76C]/40 relative">
+              {/* Option 1 Image */}
+              <div
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenImage?.(img1, `${item.name} (Option 1)`);
+                }}
+                className="relative w-1/2 h-full overflow-hidden group/img1 cursor-pointer"
+                title="Click to view full size"
+              >
+                <img
+                  src={img1}
+                  alt={`${item.name} - Option 1`}
+                  onError={() => setImg1Error(true)}
+                  referrerPolicy="no-referrer"
+                  loading="lazy"
+                  className="w-full h-full object-cover group-hover/img1:scale-110 transition-transform duration-300"
+                />
+                <div className="absolute inset-0 bg-black/25 opacity-0 group-hover/img1:opacity-100 flex items-center justify-center transition-opacity text-white text-xs">
+                  🔍
+                </div>
+              </div>
+
+              {/* Option 2 Image */}
+              <div
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenImage?.(img2, `${item.name} (Option 2)`);
+                }}
+                className="relative w-1/2 h-full overflow-hidden group/img2 cursor-pointer"
+                title="Click to view full size"
+              >
+                <img
+                  src={img2}
+                  alt={`${item.name} - Option 2`}
+                  onError={() => setImg2Error(true)}
+                  referrerPolicy="no-referrer"
+                  loading="lazy"
+                  className="w-full h-full object-cover group-hover/img2:scale-110 transition-transform duration-300"
+                />
+                <div className="absolute inset-0 bg-black/25 opacity-0 group-hover/img2:opacity-100 flex items-center justify-center transition-opacity text-white text-xs">
+                  🔍
+                </div>
+              </div>
+
+              {/* Center "OR" Badge */}
+              <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-10 px-2 py-0.5 rounded-full bg-black/90 backdrop-blur-sm border border-[#DFB76C]/70 text-[9px] font-black uppercase text-[#DFB76C] tracking-wider pointer-events-none shadow-lg">
+                OR
+              </div>
+            </div>
+          ) : hasAnyImage ? (
+            /* Single image filling the full container as it is */
+            <div
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenImage?.(hasImg1 ? img1 : img2, item.name);
+              }}
+              className="relative w-full h-full overflow-hidden group/single cursor-pointer"
+              title="Click to view full size"
+            >
               <img
-                src={item.image}
+                src={hasImg1 ? img1 : img2}
                 alt={item.name}
-                onError={() => setImgError(true)}
+                onError={() => (hasImg1 ? setImg1Error(true) : setImg2Error(true))}
                 referrerPolicy="no-referrer"
                 loading="lazy"
-                className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                className="w-full h-full object-cover group-hover/single:scale-105 transition-transform duration-300"
               />
-              {/* Subtle dark gradient overlay at bottom for contrast */}
+              <div className="absolute inset-0 bg-black/20 opacity-0 group-hover/single:opacity-100 flex items-center justify-center transition-opacity text-white text-xs">
+                🔍
+              </div>
               <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent pointer-events-none" />
-            </>
+            </div>
           ) : (
             /* Premium Crest Monogram Badge fallback */
             <div className="w-full h-full bg-gradient-to-br from-[#0c0e14] via-[#0B1B3D] to-[#132247] flex flex-col items-center justify-center p-3 text-center">

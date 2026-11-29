@@ -29,13 +29,22 @@ function menuSavePlugin() {
               let content = fs.readFileSync(filePath, 'utf8')
               let count = 0
 
-              for (const [id, url] of Object.entries(images)) {
-                // Matches the item's image field by ID
-                const escapedId = id.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&')
-                const regex = new RegExp(`(id:\\s*["']${escapedId}["'][\\s\\S]*?image:\\s*)["'].*?["']`)
-                if (regex.test(content)) {
-                  content = content.replace(regex, `$1${JSON.stringify(url || '')}`)
-                  count++
+              for (const [key, url] of Object.entries(images)) {
+                if (key.endsWith('_2')) {
+                  const baseId = key.replace(/_2$/, '')
+                  const escapedId = baseId.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&')
+                  const regex = new RegExp(`(id:\\s*["']${escapedId}["'][\\s\\S]*?image2:\\s*)["'].*?["']`)
+                  if (regex.test(content)) {
+                    content = content.replace(regex, `$1${JSON.stringify(url || '')}`)
+                    count++
+                  }
+                } else {
+                  const escapedId = key.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&')
+                  const regex = new RegExp(`(id:\\s*["']${escapedId}["'][\\s\\S]*?image:\\s*)["'].*?["']`)
+                  if (regex.test(content)) {
+                    content = content.replace(regex, `$1${JSON.stringify(url || '')}`)
+                    count++
+                  }
                 }
               }
 
