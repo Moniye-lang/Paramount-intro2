@@ -22,19 +22,25 @@ export default function MenuPage() {
     }
   });
 
-  // Listen for image updates from admin page (cross-tab and same-tab)
+  // Listen for image updates from admin page (cross-tab, same-tab, and tab switching)
   useEffect(() => {
     const handleSync = () => {
       try {
         const saved = localStorage.getItem("paramount_menu_images");
-        if (saved) setCustomImages(JSON.parse(saved));
+        if (saved) {
+          setCustomImages(JSON.parse(saved));
+        }
       } catch {}
     };
     window.addEventListener("storage", handleSync);
     window.addEventListener("paramount_images_updated", handleSync);
+    window.addEventListener("focus", handleSync);
+    document.addEventListener("visibilitychange", handleSync);
     return () => {
       window.removeEventListener("storage", handleSync);
       window.removeEventListener("paramount_images_updated", handleSync);
+      window.removeEventListener("focus", handleSync);
+      document.removeEventListener("visibilitychange", handleSync);
     };
   }, []);
 

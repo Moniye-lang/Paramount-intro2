@@ -17,6 +17,20 @@ export default function AdminPage() {
   const [pinInput, setPinInput] = useState("");
   const [pinError, setPinError] = useState("");
 
+  // Helper to extract clean direct image URLs (e.g. from Google Images redirect)
+  const cleanUrl = (raw) => {
+    if (!raw) return "";
+    let trimmed = raw.trim();
+    if (trimmed.includes("google.com/imgres") || trimmed.includes("google.com/url")) {
+      try {
+        const urlObj = new URL(trimmed);
+        const directImg = urlObj.searchParams.get("imgurl");
+        if (directImg) return decodeURIComponent(directImg);
+      } catch {}
+    }
+    return trimmed;
+  };
+
   // Image mappings: { [itemId]: url }
   const [images, setImages] = useState(() => {
     try {
@@ -81,18 +95,69 @@ export default function AdminPage() {
     setIsAuthenticated(false);
   };
 
-  // Update single item image URL
-  const handleImageChange = (id, url) => {
-    const trimmed = url.trim();
-    setImages((prev) => ({
-      ...prev,
-      [id]: trimmed,
-    }));
+  // Update single item image URL & auto-save immediately to localStorage
+  const handleImageChange = (id, rawUrl) => {
+    const url = cleanUrl(rawUrl);
+    setImages((prev) => {
+      const updated = {
+        ...prev,
+        [id]: url,
+      };
+      // Auto-save immediately to localStorage
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
+        window.dispatchEvent(new Event("paramount_images_updated"));
+      } catch {}
+      return updated;
+    });
+
     // Reset test status for this item
     setImageStatus((prev) => ({
       ...prev,
-      [id]: trimmed ? "testing" : "empty",
+      [id]: url ? "testing" : "empty",
     }));
+  };
+
+  // Handle direct file upload from phone or computer
+  const handleFileUpload = (id, file) => {
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      showToast("Please select a valid image file (JPG, PNG, WebP, etc.).", "error");
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      const img = new Image();
+      img.onload = () => {
+        // Optimize and compress image using HTML5 canvas
+        const canvas = document.createElement("canvas");
+        const maxDim = 800;
+        let { width, height } = img;
+        if (width > maxDim || height > maxDim) {
+          if (width > height) {
+            height = Math.round((height * maxDim) / width);
+            width = maxDim;
+          } else {
+            width = Math.round((width * maxDim) / height);
+            height = maxDim;
+          }
+        }
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(img, 0, 0, width, height);
+        const dataUrl = canvas.toDataURL("image/jpeg", 0.85);
+
+        handleImageChange(id, dataUrl);
+        showToast("Image uploaded and saved to menu!", "success");
+      };
+      img.onerror = () => {
+        showToast("Failed to process image file.", "error");
+      };
+      img.src = e.target.result;
+    };
+    reader.readAsDataURL(file);
   };
 
   // Paste from clipboard helper
@@ -101,7 +166,7 @@ export default function AdminPage() {
       const text = await navigator.clipboard.readText();
       if (text) {
         handleImageChange(id, text);
-        showToast(`Pasted URL for item ${id}`, "success");
+        showToast(`Pasted & saved image URL!`, "success");
       }
     } catch (err) {
       showToast("Clipboard access denied. Please paste manually into the input box.", "error");
@@ -109,13 +174,15 @@ export default function AdminPage() {
   };
 
   // Test single image load
-  const testImageUrl = (id, url) => {
+  const testImageUrl = (id, rawUrl) => {
+    const url = cleanUrl(rawUrl);
     if (!url) {
       setImageStatus((prev) => ({ ...prev, [id]: "empty" }));
       return;
     }
     setImageStatus((prev) => ({ ...prev, [id]: "testing" }));
     const img = new Image();
+    img.referrerPolicy = "no-referrer";
     img.src = url;
     img.onload = () => {
       setImageStatus((prev) => ({ ...prev, [id]: "loaded" }));
@@ -150,11 +217,10 @@ export default function AdminPage() {
         const data = await res.json();
         showToast(`Saved ${data.count || "all"} images directly to src/data/menuData.js!`, "success");
       } else {
-        // If not running under Vite dev with the plugin, fallback gracefully
-        showToast("Direct codebase save is available in local 'npm run dev'. Use 'Download' or 'Copy' menuData.js below to update your repo.", "info");
+        showToast("Direct codebase save is available in local 'npm run dev'. Use 'Download JS' below to update your git repo.", "info");
       }
     } catch (err) {
-      showToast("Direct codebase save is available in local 'npm run dev'. Use 'Download' or 'Copy' menuData.js below to update your repo.", "info");
+      showToast("Direct codebase save is available in local 'npm run dev'. Use 'Download JS' below to update your git repo.", "info");
     } finally {
       setIsSavingDirect(false);
     }
@@ -200,7 +266,7 @@ export default function AdminPage() {
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
-    showToast("Downloaded menuData.js! Replace src/data/menuData.js with this file.", "success");
+    showToast("Downloaded menuData.js! Replace src/data/menuData.js with this file and git push.", "success");
   };
 
   // Export JSON Mappings
@@ -226,13 +292,17 @@ export default function AdminPage() {
       if (typeof parsed !== "object" || parsed === null) {
         throw new Error("Invalid JSON format");
       }
-      setImages((prev) => ({
-        ...prev,
-        ...parsed,
-      }));
+      setImages((prev) => {
+        const updated = { ...prev, ...parsed };
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
+          window.dispatchEvent(new Event("paramount_images_updated"));
+        } catch {}
+        return updated;
+      });
       setJsonModalOpen(false);
       setJsonInput("");
-      showToast("Imported images successfully! Don't forget to click Save.", "success");
+      showToast("Imported images successfully and saved to menu!", "success");
     } catch (err) {
       showToast("Invalid JSON. Please provide a valid JSON object of { id: url }", "error");
     }
@@ -386,7 +456,7 @@ export default function AdminPage() {
                 </span>
               </div>
               <p className="text-[11px] text-slate-400 hidden sm:block">
-                Add and manage menu item images via online URLs
+                Upload image files or paste direct URLs &bull; Auto-saves instantly
               </p>
             </div>
           </div>
@@ -399,7 +469,7 @@ export default function AdminPage() {
               className="px-3 sm:px-4 py-2 bg-gradient-to-r from-[#DFB76C] to-[#C5A059] text-black font-extrabold text-xs uppercase tracking-wider rounded-xl hover:brightness-110 active:scale-95 transition-all shadow-md shadow-[#DFB76C]/20 flex items-center gap-1.5 cursor-pointer"
             >
               <span>💾</span>
-              <span>Save Changes</span>
+              <span>Save All</span>
             </button>
 
             <button
@@ -461,7 +531,7 @@ export default function AdminPage() {
                 Menu Image Completion
               </h2>
               <p className="text-xs sm:text-sm text-slate-300 mt-0.5">
-                Paste any direct image URL (e.g. Unsplash, Cloudinary, Imgur, or direct HTTPS) for any item below.
+                Upload photos directly (📁 Upload) or paste image URLs for any menu item.
               </p>
             </div>
 
@@ -494,10 +564,29 @@ export default function AdminPage() {
             />
           </div>
 
+          {/* Public Publishing Info Callout */}
+          <div className="mt-4 p-3 rounded-xl bg-[#08090C] border border-[#DFB76C]/30 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2">
+              <span className="text-emerald-400 text-sm">⚡</span>
+              <span className="text-slate-300">
+                <strong className="text-emerald-300">Auto-saved to this browser:</strong> Your uploaded images immediately display on the menu on this device.
+              </span>
+            </div>
+            <div className="flex items-center gap-2 text-[11px] text-slate-400">
+              <span>To publish for all customers on the web:</span>
+              <button
+                onClick={handleDownloadCode}
+                className="px-2.5 py-1 bg-[#DFB76C]/20 hover:bg-[#DFB76C]/30 border border-[#DFB76C] text-[#DFB76C] rounded-lg font-bold transition-colors cursor-pointer"
+              >
+                Download menuData.js
+              </button>
+            </div>
+          </div>
+
           {/* Secondary Utilities Line */}
           <div className="mt-4 pt-3 border-t border-[#DFB76C]/15 flex items-center justify-between text-xs text-slate-400 flex-wrap gap-2">
             <div className="flex items-center gap-3">
-              <span>💡 <strong className="text-slate-300">Tip:</strong> You can paste URLs from unsplash.com, postimages.org, or your own hosting.</span>
+              <span>💡 <strong className="text-slate-300">Tip:</strong> You can click <strong>📁 Upload</strong> to pick an image from your device, or paste a URL.</span>
             </div>
             <div className="flex items-center gap-2">
               <button
@@ -605,8 +694,8 @@ export default function AdminPage() {
             {selectedCategory !== "all" && ` in ${CATEGORIES.find((c) => c.id === selectedCategory)?.name}`}
           </span>
           {filteredItems.length > 0 && (
-            <span className="text-[11px] text-slate-500">
-              Changes auto-sync to local session
+            <span className="text-[11px] text-emerald-400 flex items-center gap-1">
+              <span>●</span> Auto-saved to browser
             </span>
           )}
         </div>
@@ -640,6 +729,7 @@ export default function AdminPage() {
                           src={currentUrl}
                           alt={item.name}
                           loading="lazy"
+                          referrerPolicy="no-referrer"
                           onLoad={() => setImageStatus((prev) => ({ ...prev, [item.id]: "loaded" }))}
                           onError={() => setImageStatus((prev) => ({ ...prev, [item.id]: "error" }))}
                           className="w-full h-full object-cover"
@@ -704,14 +794,33 @@ export default function AdminPage() {
 
                 {/* URL Input Box & Action Controls */}
                 <div className="space-y-1.5 pt-2 border-t border-[#DFB76C]/10">
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1.5 flex-wrap sm:flex-nowrap">
                     <input
-                      type="url"
+                      type="text"
                       value={currentUrl}
                       onChange={(e) => handleImageChange(item.id, e.target.value)}
                       placeholder="Paste image URL (https://... or /menu/...)"
-                      className="flex-1 px-3 py-2 bg-[#08090C] border border-[#DFB76C]/25 rounded-xl text-white text-xs font-mono focus:border-[#DFB76C] focus:outline-none placeholder:text-slate-600 transition-colors"
+                      className="flex-1 min-w-[180px] px-3 py-2 bg-[#08090C] border border-[#DFB76C]/25 rounded-xl text-white text-xs font-mono focus:border-[#DFB76C] focus:outline-none placeholder:text-slate-600 transition-colors"
                     />
+
+                    {/* Direct File Upload Button */}
+                    <label
+                      title="Upload photo directly from phone or computer"
+                      className="px-2.5 py-2 bg-[#DFB76C]/15 hover:bg-[#DFB76C]/30 border border-[#DFB76C]/40 text-[#DFB76C] rounded-xl text-xs font-bold transition-colors cursor-pointer shrink-0 flex items-center gap-1"
+                    >
+                      <span>📁</span>
+                      <span className="text-[11px]">Upload</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (file) handleFileUpload(item.id, file);
+                          e.target.value = "";
+                        }}
+                      />
+                    </label>
 
                     {/* Paste Button */}
                     <button
@@ -751,12 +860,12 @@ export default function AdminPage() {
                   {/* Status Indicator text */}
                   {status === "error" && (
                     <p className="text-[10px] text-red-400 font-medium">
-                      ⚠️ Could not load image from this URL. Verify it is a direct image link ending in .jpg/.png/.webp.
+                      ⚠️ Could not load image from this URL. If using a web link, ensure it is a direct image link (.jpg/.png/.webp), or click 📁 Upload to upload directly from your device.
                     </p>
                   )}
                   {status === "loaded" && (
                     <p className="text-[10px] text-emerald-400 font-medium">
-                      ✓ Image loaded successfully!
+                      ✓ Image active and verified!
                     </p>
                   )}
                 </div>
@@ -818,10 +927,11 @@ export default function AdminPage() {
             <img
               src={previewModalImg}
               alt="Preview"
+              referrerPolicy="no-referrer"
               className="w-full max-h-[80vh] object-contain rounded-xl"
             />
             <div className="p-3 text-center">
-              <p className="text-xs text-slate-400 font-mono truncate">{previewModalImg}</p>
+              <p className="text-xs text-slate-400 font-mono truncate">{previewModalImg.slice(0, 100)}</p>
             </div>
           </div>
         </div>

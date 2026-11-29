@@ -1,7 +1,12 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 
 export default function MenuItemCard({ item, isGrid = false }) {
   const [imgError, setImgError] = useState(false);
+
+  // Reset error whenever item image source updates
+  useEffect(() => {
+    setImgError(false);
+  }, [item.image]);
 
   // Format price
   const priceDisplay = item.priceRange
@@ -31,6 +36,7 @@ export default function MenuItemCard({ item, isGrid = false }) {
                 src={item.image}
                 alt={item.name}
                 onError={() => setImgError(true)}
+                referrerPolicy="no-referrer"
                 loading="lazy"
                 className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
               />
