@@ -876,12 +876,18 @@ export default function AdminPage() {
                       )}
                     </div>
 
-                    <h3 className="font-serif font-extrabold text-white text-sm sm:text-base leading-snug mt-1">
+                    <h3
+                      className="font-serif font-extrabold text-white text-sm sm:text-base leading-snug mt-1 break-words whitespace-normal"
+                      style={{ WebkitLineClamp: "unset", display: "block" }}
+                    >
                       {item.name}
                     </h3>
 
                     {item.description && (
-                      <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
+                      <p
+                        className="text-[11px] text-slate-400 mt-0.5 leading-relaxed break-words whitespace-normal"
+                        style={{ WebkitLineClamp: "unset", display: "block" }}
+                      >
                         {item.description}
                       </p>
                     )}
@@ -1115,7 +1121,6 @@ export default function AdminPage() {
               className="w-full max-h-[80vh] object-contain rounded-xl"
             />
             <div className="p-3 text-center">
-              <p className="text-xs text-slate-400 font-mono truncate">{previewModalImg.slice(0, 100)}</p>
               <p className="text-xs text-slate-400 font-mono break-all">{previewModalImg}</p>
             </div>
           </div>

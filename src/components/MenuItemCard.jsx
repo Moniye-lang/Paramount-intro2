@@ -159,13 +159,19 @@ export default function MenuItemCard({ item, isGrid = false, onOpenImage }) {
         </div>
 
         {/* Dish / Drink Name */}
-        <h3 className="font-serif font-extrabold text-white group-hover:text-[#F5D77F] text-base sm:text-[17px] leading-snug tracking-wide mt-3 transition-colors">
+        <h3
+          className="font-serif font-extrabold text-white group-hover:text-[#F5D77F] text-base sm:text-[17px] leading-snug tracking-wide mt-3 transition-colors break-words whitespace-normal"
+          style={{ WebkitLineClamp: "unset", display: "block" }}
+        >
           {item.name}
         </h3>
 
         {/* High-Contrast Description */}
         {item.description && (
-          <p className="text-xs sm:text-[13px] text-slate-300 font-medium leading-relaxed mt-1.5">
+          <p
+            className="text-xs sm:text-[13px] text-slate-300 font-medium leading-relaxed mt-1.5 break-words whitespace-normal"
+            style={{ WebkitLineClamp: "unset", display: "block" }}
+          >
             {item.description}
           </p>
         )}

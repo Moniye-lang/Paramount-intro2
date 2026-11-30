@@ -118,7 +118,6 @@ export default function TrayDrawer({
                 className="p-3 rounded-2xl bg-slate-50 border border-slate-100 flex items-center justify-between gap-3 hover:border-blue-200 transition-colors"
               >
                 <div className="flex-1 min-w-0">
-                  <h4 className="font-bold text-slate-900 text-xs sm:text-sm truncate">
                   <h4 className="font-bold text-slate-900 text-xs sm:text-sm">
                     {item.name}
                   </h4>
@@ -128,13 +127,11 @@ export default function TrayDrawer({
 
                   {/* Selected Choices Details */}
                   {item.customOptions?.choices && (
-                    <p className="text-[10px] text-slate-500 truncate mt-0.5">
                     <p className="text-[10px] text-slate-500 mt-0.5">
                       {Object.values(item.customOptions.choices).join(" • ")}
                     </p>
                   )}
                   {item.customOptions?.note && (
-                    <p className="text-[10px] text-slate-400 italic truncate">
                     <p className="text-[10px] text-slate-400 italic">
                       "{item.customOptions.note}"
                     </p>
