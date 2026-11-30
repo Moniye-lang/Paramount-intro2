@@ -877,11 +877,13 @@ export default function AdminPage() {
                     </div>
 
                     <h3 className="font-serif font-extrabold text-white text-sm sm:text-base leading-snug mt-1 truncate">
+                    <h3 className="font-serif font-extrabold text-white text-sm sm:text-base leading-snug mt-1">
                       {item.name}
                     </h3>
 
                     {item.description && (
                       <p className="text-[11px] text-slate-400 line-clamp-2 mt-0.5 leading-relaxed">
+                      <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
                         {item.description}
                       </p>
                     )}
@@ -1116,6 +1118,7 @@ export default function AdminPage() {
             />
             <div className="p-3 text-center">
               <p className="text-xs text-slate-400 font-mono truncate">{previewModalImg.slice(0, 100)}</p>
+              <p className="text-xs text-slate-400 font-mono break-all">{previewModalImg}</p>
             </div>
           </div>
         </div>
