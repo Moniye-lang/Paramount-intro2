@@ -331,7 +331,7 @@ export default function MenuPage() {
                 </button>
               </div>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 sm:gap-6">
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 items-start gap-4 sm:gap-6">
                 {filteredItems.map((item) => (
                   <MenuItemCard
                     key={item.id}
@@ -408,7 +408,7 @@ export default function MenuPage() {
                   {/* Horizontal Scrollable Row (.itemcover from The Seed) */}
                   <div
                     id={`row-${cat.id}`}
-                    className="itemcover flex gap-4 overflow-x-auto no-scrollbar scroll-smooth snap-x snap-mandatory py-2 px-0.5"
+                    className="itemcover flex items-start gap-4 overflow-x-auto no-scrollbar scroll-smooth snap-x snap-mandatory py-2 px-0.5"
                   >
                     {catItems.map((item) => (
                       <MenuItemCard

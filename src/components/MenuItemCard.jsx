@@ -29,7 +29,7 @@ export default function MenuItemCard({ item, isGrid = false, onOpenImage }) {
 
   return (
     <article
-      className={`group relative bg-[#12141A] hover:bg-[#161922] border border-[#DFB76C]/25 hover:border-[#DFB76C]/70 rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between transition-all duration-200 shadow-lg shadow-black/40 hover:shadow-[#DFB76C]/10 hover:-translate-y-1 ${
+      className={`group relative self-start bg-[#12141A] hover:bg-[#161922] border border-[#DFB76C]/25 hover:border-[#DFB76C]/70 rounded-2xl p-3.5 sm:p-4 flex flex-col transition-all duration-200 shadow-lg shadow-black/40 hover:shadow-[#DFB76C]/10 hover:-translate-y-1 ${
         isGrid
           ? "w-full"
           : "shrink-0 w-[230px] sm:w-[260px] snap-start"
@@ -178,7 +178,7 @@ export default function MenuItemCard({ item, isGrid = false, onOpenImage }) {
       </div>
 
       {/* Price Footer */}
-      <div className="mt-4 pt-3 border-t border-[#DFB76C]/15 flex items-baseline justify-between">
+      <div className="mt-3 pt-2.5 border-t border-[#DFB76C]/15 flex items-baseline justify-between">
         <span className="text-[10px] uppercase tracking-wider font-bold text-slate-400">
           Price
         </span>
