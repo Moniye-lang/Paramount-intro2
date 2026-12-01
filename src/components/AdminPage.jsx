@@ -3,6 +3,7 @@ import { MENU_ITEMS, CATEGORIES } from "../data/menuData";
 
 const STORAGE_KEY = "paramount_menu_images";
 const PIN_KEY = "paramount_admin_authenticated";
+const PIN_VALUE_KEY = "paramount_admin_pin";
 const DEFAULT_PIN = "paramount";
 
 export default function AdminPage() {
@@ -89,6 +90,70 @@ export default function AdminPage() {
   const [jsonModalOpen, setJsonModalOpen] = useState(false);
   const [jsonInput, setJsonInput] = useState("");
   const [isSavingDirect, setIsSavingDirect] = useState(false);
+  const [setupModalOpen, setSetupModalOpen] = useState(false);
+
+  // Live online cloud sync states
+  const [cloudStatus, setCloudStatus] = useState("checking"); // "checking" | "ready" | "unconfigured" | "saving" | "synced" | "error"
+  const [cloudBackend, setCloudBackend] = useState("");
+  const [pinChecking, setPinChecking] = useState(false);
+  const cloudConfiguredRef = useRef(null);
+  const pendingUpdatesRef = useRef({});
+  const syncTimerRef = useRef(null);
+  const writeChainRef = useRef(Promise.resolve());
+  const justPastedRef = useRef(false);
+
+  const getActivePin = () => {
+    try {
+      return localStorage.getItem(PIN_VALUE_KEY) || DEFAULT_PIN;
+    } catch {
+      return DEFAULT_PIN;
+    }
+  };
+
+  // Load live online images when portal opens
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    let cancelled = false;
+
+    const loadCloudStatus = async () => {
+      try {
+        const res = await fetch("/api/images", { cache: "no-store" });
+        if (!res.ok) {
+          cloudConfiguredRef.current = false;
+          if (!cancelled) setCloudStatus("unconfigured");
+          return;
+        }
+        const data = await res.json();
+        if (cancelled) return;
+
+        if (data.configured) {
+          cloudConfiguredRef.current = true;
+          setCloudBackend(data.backend || "Live Cloud Sync");
+          setCloudStatus("ready");
+          if (data.images && Object.keys(data.images).length > 0) {
+            setImages((prev) => {
+              const merged = { ...prev, ...data.images };
+              try {
+                localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
+              } catch {}
+              return merged;
+            });
+          }
+        } else {
+          cloudConfiguredRef.current = false;
+          setCloudStatus("unconfigured");
+        }
+      } catch {
+        cloudConfiguredRef.current = false;
+        if (!cancelled) setCloudStatus("unconfigured");
+      }
+    };
+
+    loadCloudStatus();
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticated]);
 
   // Show Toast
   const showToast = (message, type = "success") => {
@@ -96,30 +161,144 @@ export default function AdminPage() {
     setTimeout(() => setToast(null), 4000);
   };
 
-  // Handle PIN Unlock
-  const handleUnlock = (e) => {
+  // Push batched image updates to /api/images sequentially (never drops rapid pastes)
+  const pushUpdatesToCloud = (updates, { replaceAll = false, notifySuccess = false, forceAttempt = false } = {}) => {
+    writeChainRef.current = writeChainRef.current.then(async () => {
+      if (cloudConfiguredRef.current === false && !forceAttempt) return;
+      setCloudStatus("saving");
+      try {
+        const res = await fetch("/api/images", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-admin-pin": getActivePin(),
+          },
+          body: JSON.stringify(replaceAll ? { images: updates } : { updates }),
+        });
+
+        if (res.status === 401) {
+          setCloudStatus("error");
+          try {
+            localStorage.removeItem(PIN_KEY);
+            localStorage.removeItem(PIN_VALUE_KEY);
+          } catch {}
+          setIsAuthenticated(false);
+          setPinError("Admin PIN did not match server PIN. Please re-enter PIN.");
+          return;
+        }
+
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 503 || data.configured === false) {
+          cloudConfiguredRef.current = false;
+          setCloudStatus("unconfigured");
+          if (notifySuccess) {
+            setSetupModalOpen(true);
+          }
+          return;
+        }
+        if (!res.ok) {
+          setCloudStatus("error");
+          showToast(data.error || "Failed to sync image online.", "error");
+          return;
+        }
+
+        cloudConfiguredRef.current = true;
+        if (data.backend) setCloudBackend(data.backend);
+        setCloudStatus("synced");
+        window.dispatchEvent(new Event("paramount_images_updated"));
+        if (notifySuccess) {
+          showToast("Synced online! Visible to all customers immediately.", "success");
+        }
+      } catch {
+        setCloudStatus("error");
+        showToast("Network error while syncing online.", "error");
+      }
+    });
+    return writeChainRef.current;
+  };
+
+  const scheduleCloudSync = (key, url, immediate = false) => {
+    pendingUpdatesRef.current[key] = url;
+    if (syncTimerRef.current) {
+      clearTimeout(syncTimerRef.current);
+    }
+    syncTimerRef.current = setTimeout(() => {
+      const batch = { ...pendingUpdatesRef.current };
+      pendingUpdatesRef.current = {};
+      if (Object.keys(batch).length > 0) {
+        pushUpdatesToCloud(batch);
+      }
+    }, immediate ? 60 : 450);
+  };
+
+  // Handle PIN Unlock (verifies against server PIN when cloud sync is active, otherwise default PIN)
+  const handleUnlock = async (e) => {
     e.preventDefault();
-    if (pinInput.trim().toLowerCase() === DEFAULT_PIN.toLowerCase() || pinInput.trim() === "1234") {
+    const trimmed = pinInput.trim();
+    if (!trimmed) {
+      setPinError("Please enter the Admin PIN (default: paramount).");
+      return;
+    }
+
+    setPinChecking(true);
+    try {
+      const res = await fetch("/api/images", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-admin-pin": trimmed,
+        },
+        body: JSON.stringify({ verifyOnly: true }),
+      });
+
+      if (res.status === 401) {
+        setPinError("Invalid PIN. (Default: paramount)");
+        return;
+      }
+
+      if (res.status === 503 || res.status === 404) {
+        if (trimmed.toLowerCase() !== DEFAULT_PIN.toLowerCase() && trimmed !== "1234") {
+          setPinError("Invalid PIN. (Default: paramount)");
+          return;
+        }
+      }
+
       setIsAuthenticated(true);
       try {
         localStorage.setItem(PIN_KEY, "true");
+        localStorage.setItem(PIN_VALUE_KEY, trimmed);
       } catch {}
       setPinError("");
-    } else {
-      setPinError("Invalid PIN. (Default: paramount)");
+    } catch {
+      if (trimmed.toLowerCase() === DEFAULT_PIN.toLowerCase() || trimmed === "1234") {
+        setIsAuthenticated(true);
+        try {
+          localStorage.setItem(PIN_KEY, "true");
+          localStorage.setItem(PIN_VALUE_KEY, trimmed);
+        } catch {}
+        setPinError("");
+      } else {
+        setPinError("Invalid PIN. (Default: paramount)");
+      }
+    } finally {
+      setPinChecking(false);
     }
   };
 
   const handleLogout = () => {
     try {
       localStorage.removeItem(PIN_KEY);
+      localStorage.removeItem(PIN_VALUE_KEY);
     } catch {}
     setIsAuthenticated(false);
   };
 
-  // Update single item image URL & auto-save immediately to localStorage
-  const handleImageChange = (key, rawUrl) => {
+  // Update single item image URL & auto-save to browser + live online API
+  const handleImageChange = (key, rawUrl, immediate = false) => {
     const url = cleanUrl(rawUrl);
+    const shouldPushNow = immediate || justPastedRef.current;
+    justPastedRef.current = false;
+
     setImages((prev) => {
       const updated = {
         ...prev,
@@ -132,6 +311,9 @@ export default function AdminPage() {
       } catch {}
       return updated;
     });
+
+    // Queue immediate or debounced live online sync
+    scheduleCloudSync(key, url, shouldPushNow);
 
     // Reset test status for this item
     setImageStatus((prev) => ({
@@ -171,8 +353,13 @@ export default function AdminPage() {
         ctx.drawImage(img, 0, 0, width, height);
         const dataUrl = canvas.toDataURL("image/jpeg", 0.85);
 
-        handleImageChange(key, dataUrl);
-        showToast(`Uploaded ${label} and saved to menu!`, "success");
+        handleImageChange(key, dataUrl, true);
+        showToast(
+          cloudConfiguredRef.current
+            ? `Uploaded ${label} and publishing online!`
+            : `Uploaded ${label} and saved to browser!`,
+          "success"
+        );
       };
       img.onerror = () => {
         showToast("Failed to process image file.", "error");
@@ -187,8 +374,13 @@ export default function AdminPage() {
     try {
       const text = await navigator.clipboard.readText();
       if (text) {
-        handleImageChange(key, text);
-        showToast(`Pasted & saved image URL!`, "success");
+        handleImageChange(key, text, true);
+        showToast(
+          cloudConfiguredRef.current
+            ? `Pasted & synced online immediately!`
+            : `Pasted & saved to browser!`,
+          "success"
+        );
       }
     } catch (err) {
       showToast("Clipboard access denied. Please paste manually into the input box.", "error");
@@ -214,12 +406,16 @@ export default function AdminPage() {
     };
   };
 
-  // Save to LocalStorage
+  // Save to LocalStorage + force full online sync
   const handleSaveToBrowser = () => {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(images));
       window.dispatchEvent(new Event("paramount_images_updated"));
-      showToast("Saved to browser! Live menu reflects all your images.", "success");
+      if (cloudConfiguredRef.current !== false) {
+        pushUpdatesToCloud(images, { replaceAll: true, notifySuccess: true, forceAttempt: true });
+      } else {
+        showToast("Saved to browser! Connect Live Online Sync so customers see updates automatically.", "info");
+      }
     } catch (err) {
       showToast("Failed to save to browser storage.", "error");
     }
@@ -324,6 +520,7 @@ export default function AdminPage() {
         } catch {}
         return updated;
       });
+      pushUpdatesToCloud(parsed, { notifySuccess: true });
       setJsonModalOpen(false);
       setJsonInput("");
       showToast("Imported images successfully and saved to menu!", "success");
@@ -431,9 +628,10 @@ export default function AdminPage() {
 
             <button
               type="submit"
-              className="w-full py-3.5 px-4 bg-gradient-to-r from-[#DFB76C] to-[#C5A059] hover:brightness-110 active:scale-95 text-black font-extrabold uppercase tracking-wider text-xs rounded-xl transition-all shadow-lg shadow-[#DFB76C]/20 cursor-pointer"
+              disabled={pinChecking}
+              className="w-full py-3.5 px-4 bg-gradient-to-r from-[#DFB76C] to-[#C5A059] hover:brightness-110 active:scale-95 disabled:opacity-60 text-black font-extrabold uppercase tracking-wider text-xs rounded-xl transition-all shadow-lg shadow-[#DFB76C]/20 cursor-pointer"
             >
-              Enter Admin Portal
+              {pinChecking ? "Verifying PIN..." : "Enter Admin Portal"}
             </button>
 
             <div className="text-center pt-2">
@@ -490,9 +688,33 @@ export default function AdminPage() {
                 <span className="px-2 py-0.5 rounded-full bg-[#DFB76C]/15 border border-[#DFB76C]/40 text-[#DFB76C] text-[10px] font-bold uppercase tracking-wider">
                   Dual Image Admin
                 </span>
+                {cloudStatus === "saving" && (
+                  <span className="px-2 py-0.5 rounded-full bg-blue-500/20 border border-blue-400/50 text-blue-300 text-[10px] font-bold">
+                    ⏳ Syncing online...
+                  </span>
+                )}
+                {(cloudStatus === "ready" || cloudStatus === "synced") && (
+                  <span
+                    title={`Connected to ${cloudBackend}`}
+                    className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold"
+                  >
+                    🌐 Live Online
+                  </span>
+                )}
+                {cloudStatus === "unconfigured" && (
+                  <button
+                    type="button"
+                    onClick={() => setSetupModalOpen(true)}
+                    className="px-2 py-0.5 rounded-full bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/50 text-amber-300 text-[10px] font-bold cursor-pointer transition-colors"
+                  >
+                    ⚠️ Setup Live Sync
+                  </button>
+                )}
               </div>
               <p className="text-[11px] text-slate-400 hidden sm:block">
-                Upload 1 image or 2 split images for "or" dishes &bull; Auto-saves instantly
+                {cloudStatus === "ready" || cloudStatus === "synced" || cloudStatus === "saving"
+                  ? "Every pasted URL or uploaded photo goes live online for all devices automatically!"
+                  : "Upload 1 image or 2 split images for \"or\" dishes • Auto-saves instantly"}
               </p>
             </div>
           </div>
@@ -609,21 +831,39 @@ export default function AdminPage() {
 
           {/* Public Publishing Info Callout */}
           <div className="mt-4 p-3 rounded-xl bg-[#08090C] border border-[#DFB76C]/30 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 text-xs">
-            <div className="flex items-center gap-2">
-              <span className="text-emerald-400 text-sm">⚡</span>
-              <span className="text-slate-300">
-                <strong className="text-emerald-300">Auto-saved to this browser:</strong> Any image you paste or upload appears immediately on your live menu on this device!
-              </span>
-            </div>
-            <div className="flex items-center gap-2 text-[11px] text-slate-400">
-              <span>To publish for all customers on the web:</span>
-              <button
-                onClick={handleDownloadCode}
-                className="px-2.5 py-1 bg-[#DFB76C]/20 hover:bg-[#DFB76C]/30 border border-[#DFB76C] text-[#DFB76C] rounded-lg font-bold transition-colors cursor-pointer"
-              >
-                Download menuData.js
-              </button>
-            </div>
+            {cloudStatus === "ready" || cloudStatus === "synced" || cloudStatus === "saving" ? (
+              <>
+                <div className="flex items-center gap-2">
+                  <span className="text-emerald-400 text-sm">🌐</span>
+                  <span className="text-slate-300">
+                    <strong className="text-emerald-300">Live Online Sync Active ({cloudBackend}):</strong>{" "}
+                    {cloudStatus === "saving"
+                      ? "Publishing your change online right now..."
+                      : "Any image URL you paste or upload goes live on all phones and devices immediately!"}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 text-[11px] text-emerald-400 font-bold shrink-0">
+                  <span>{cloudStatus === "saving" ? "⏳ Syncing..." : "✓ Online"}</span>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="flex items-center gap-2">
+                  <span className="text-amber-400 text-sm">⚠️</span>
+                  <span className="text-slate-300">
+                    <strong className="text-amber-300">Browser-only mode:</strong> Images save on this device right away, but need a quick 1-time cloud connection so pastes go live on other phones automatically.
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 text-[11px] text-slate-400 shrink-0">
+                  <button
+                    onClick={() => setSetupModalOpen(true)}
+                    className="px-2.5 py-1 bg-[#DFB76C]/20 hover:bg-[#DFB76C]/30 border border-[#DFB76C] text-[#DFB76C] rounded-lg font-bold transition-colors cursor-pointer"
+                  >
+                    Connect Live Sync
+                  </button>
+                </div>
+              </>
+            )}
           </div>
 
           {/* Secondary Utilities Line */}
@@ -911,6 +1151,9 @@ export default function AdminPage() {
                       <input
                         type="text"
                         value={currentUrl1}
+                        onPaste={() => {
+                          justPastedRef.current = true;
+                        }}
                         onChange={(e) => handleImageChange(item.id, e.target.value)}
                         placeholder="Paste image URL (https://... or /menu/...)"
                         className="flex-1 min-w-[170px] px-3 py-1.5 bg-[#08090C] border border-[#DFB76C]/25 rounded-xl text-white text-xs font-mono focus:border-[#DFB76C] focus:outline-none placeholder:text-slate-600 transition-colors"
@@ -961,7 +1204,7 @@ export default function AdminPage() {
                       {hasUrl1 && (
                         <button
                           type="button"
-                          onClick={() => handleImageChange(item.id, "")}
+                          onClick={() => handleImageChange(item.id, "", true)}
                           title="Clear image"
                           className="p-1.5 text-slate-500 hover:text-red-400 rounded-xl hover:bg-red-500/10 transition-colors shrink-0"
                         >
@@ -988,6 +1231,9 @@ export default function AdminPage() {
                         <input
                           type="text"
                           value={currentUrl2}
+                          onPaste={() => {
+                            justPastedRef.current = true;
+                          }}
                           onChange={(e) => handleImageChange(`${item.id}_2`, e.target.value)}
                           placeholder="Paste 2nd option image URL (shares space 50/50)"
                           className="flex-1 min-w-[170px] px-3 py-1.5 bg-[#08090C] border border-purple-500/30 rounded-xl text-white text-xs font-mono focus:border-purple-400 focus:outline-none placeholder:text-slate-600 transition-colors"
@@ -1038,7 +1284,7 @@ export default function AdminPage() {
                         {hasUrl2 && (
                           <button
                             type="button"
-                            onClick={() => handleImageChange(`${item.id}_2`, "")}
+                            onClick={() => handleImageChange(`${item.id}_2`, "", true)}
                             title="Clear image 2"
                             className="p-1.5 text-slate-500 hover:text-red-400 rounded-xl hover:bg-red-500/10 transition-colors shrink-0"
                           >
@@ -1164,6 +1410,57 @@ export default function AdminPage() {
                 className="px-4 py-2 bg-[#DFB76C] hover:brightness-110 text-black text-xs font-extrabold uppercase tracking-wider rounded-xl cursor-pointer"
               >
                 Import Mappings
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Live Online Sync Setup Modal */}
+      {setupModalOpen && (
+        <div
+          onClick={() => setSetupModalOpen(false)}
+          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-xl bg-[#12141A] border border-[#DFB76C]/40 rounded-2xl p-6 shadow-2xl space-y-4 text-xs sm:text-sm"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-serif font-black text-lg text-[#DFB76C]">
+                Enable Instant Live Sync Across All Phones
+              </h3>
+              <button
+                onClick={() => setSetupModalOpen(false)}
+                className="text-slate-400 hover:text-white text-lg font-bold cursor-pointer"
+              >
+                &times;
+              </button>
+            </div>
+            <p className="text-slate-300 leading-relaxed">
+              So any image you paste or upload here goes online to everyone immediately without pushing code, connect a free storage store in Vercel (choose either option below once):
+            </p>
+            <div className="p-3.5 rounded-xl bg-[#08090C] border border-emerald-500/30 space-y-1.5">
+              <p className="font-bold text-emerald-300">Option A (Easiest &bull; 3 clicks inside Vercel):</p>
+              <ol className="list-decimal list-inside text-slate-300 space-y-1 text-xs">
+                <li>Open your project in <strong>Vercel Dashboard</strong> &rarr; <strong>Storage</strong> tab.</li>
+                <li>Click <strong>Create Database</strong> &rarr; select <strong>Upstash Redis</strong> (Free).</li>
+                <li>Click <strong>Connect Project</strong>, then <strong>Redeploy</strong> once.</li>
+              </ol>
+            </div>
+            <div className="p-3.5 rounded-xl bg-[#08090C] border border-[#DFB76C]/30 space-y-1.5">
+              <p className="font-bold text-[#DFB76C]">Option B (Save directly to GitHub repo):</p>
+              <ol className="list-decimal list-inside text-slate-300 space-y-1 text-xs">
+                <li>Create a GitHub Personal Access Token with <strong>Contents: Read &amp; Write</strong> on <code>Moniye-lang/Paramount-intro2</code>.</li>
+                <li>In Vercel &rarr; <strong>Settings &rarr; Environment Variables</strong>, add <code>GITHUB_TOKEN</code> (and optionally <code>ADMIN_PIN</code>).</li>
+                <li><strong>Redeploy</strong> once. Every paste auto-saves to GitHub &amp; shows live online immediately!</li>
+              </ol>
+            </div>
+            <div className="flex justify-end pt-1">
+              <button
+                onClick={() => setSetupModalOpen(false)}
+                className="px-4 py-2 bg-[#DFB76C] hover:brightness-110 text-black text-xs font-extrabold uppercase tracking-wider rounded-xl cursor-pointer"
+              >
+                Got it
               </button>
             </div>
           </div>

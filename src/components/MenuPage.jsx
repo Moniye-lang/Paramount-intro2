@@ -13,7 +13,10 @@ export default function MenuPage() {
   const [showScrollTop, setShowScrollTop] = useState(false);
   const [lightbox, setLightbox] = useState(null); // { url, title }
 
-  // Custom image mappings saved via /admin
+  // Live cloud images fetched from /api/images so updates appear across all phones & browsers
+  const [cloudState, setCloudState] = useState({ configured: false, images: {} });
+
+  // Custom image mappings saved via /admin (fallback when cloud sync is not yet connected)
   const [customImages, setCustomImages] = useState(() => {
     try {
       const saved = localStorage.getItem("paramount_menu_images");
@@ -23,25 +26,58 @@ export default function MenuPage() {
     }
   });
 
-  // Listen for image updates from admin page (cross-tab, same-tab, and tab switching)
+  // Fetch live images from backend & listen for updates
   useEffect(() => {
-    const handleSync = () => {
+    let cancelled = false;
+
+    const fetchCloudImages = async () => {
+      try {
+        const res = await fetch("/api/images", { cache: "no-store" });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!cancelled && data && typeof data.images === "object") {
+          setCloudState({
+            configured: Boolean(data.configured),
+            images: data.images || {},
+          });
+        }
+      } catch {}
+    };
+
+    const handleLocalSync = () => {
       try {
         const saved = localStorage.getItem("paramount_menu_images");
         if (saved) {
           setCustomImages(JSON.parse(saved));
         }
       } catch {}
+      fetchCloudImages();
     };
-    window.addEventListener("storage", handleSync);
-    window.addEventListener("paramount_images_updated", handleSync);
-    window.addEventListener("focus", handleSync);
-    document.addEventListener("visibilitychange", handleSync);
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState !== "hidden") {
+        handleLocalSync();
+      }
+    };
+
+    fetchCloudImages();
+    const interval = setInterval(() => {
+      if (document.visibilityState === "visible") {
+        fetchCloudImages();
+      }
+    }, 30000);
+
+    window.addEventListener("storage", handleLocalSync);
+    window.addEventListener("paramount_images_updated", handleLocalSync);
+    window.addEventListener("focus", handleVisibilityOrFocus);
+    document.addEventListener("visibilitychange", handleVisibilityOrFocus);
     return () => {
-      window.removeEventListener("storage", handleSync);
-      window.removeEventListener("paramount_images_updated", handleSync);
-      window.removeEventListener("focus", handleSync);
-      document.removeEventListener("visibilitychange", handleSync);
+      cancelled = true;
+      clearInterval(interval);
+      window.removeEventListener("storage", handleLocalSync);
+      window.removeEventListener("paramount_images_updated", handleLocalSync);
+      window.removeEventListener("focus", handleVisibilityOrFocus);
+      document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
     };
   }, []);
 
@@ -54,25 +90,27 @@ export default function MenuPage() {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, []);
 
-  // Merge default menu items with any custom admin image overrides (supporting image & image2)
+  // Merge default menu items with live cloud images (or localStorage fallback)
   const activeMenuItems = useMemo(() => {
-    if (!customImages || Object.keys(customImages).length === 0) {
+    const overrides = cloudState.configured ? cloudState.images : customImages;
+    if (!overrides || Object.keys(overrides).length === 0) {
       return MENU_ITEMS;
     }
     return MENU_ITEMS.map((item) => {
-      const custom = customImages[item.id];
+      const custom = overrides[item.id];
       let img1 = item.image || "";
       let img2 = item.image2 || "";
 
       if (typeof custom === "object" && custom !== null) {
         if (custom.image !== undefined) img1 = custom.image;
         if (custom.image2 !== undefined) img2 = custom.image2;
-      } else if (typeof custom === "string" && custom !== "") {
+      } else if (Object.prototype.hasOwnProperty.call(overrides, item.id) && typeof custom === "string") {
         img1 = custom;
       }
 
-      if (customImages[`${item.id}_2`]) {
-        img2 = customImages[`${item.id}_2`];
+      const key2 = `${item.id}_2`;
+      if (Object.prototype.hasOwnProperty.call(overrides, key2) && typeof overrides[key2] === "string") {
+        img2 = overrides[key2];
       }
 
       return {
@@ -81,7 +119,7 @@ export default function MenuPage() {
         image2: img2,
       };
     });
-  }, [customImages]);
+  }, [cloudState, customImages]);
 
   const searchInputRef = useRef(null);
 
