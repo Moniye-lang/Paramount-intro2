@@ -5,6 +5,7 @@ import CategoryDrawer from "./CategoryDrawer";
 import CategoryNav from "./CategoryNav";
 import MenuItemCard from "./MenuItemCard";
 import { SearchIcon, CloseIcon } from "./Icons";
+import { applyOverridesToItem } from "../utils/menuOverrides";
 
 export default function MenuPage() {
   const [searchQuery, setSearchQuery] = useState("");
@@ -90,35 +91,13 @@ export default function MenuPage() {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, []);
 
-  // Merge default menu items with live cloud images (or localStorage fallback)
+  // Merge default menu items with live cloud overrides (or localStorage fallback)
   const activeMenuItems = useMemo(() => {
     const overrides = cloudState.configured ? cloudState.images : customImages;
     if (!overrides || Object.keys(overrides).length === 0) {
       return MENU_ITEMS;
     }
-    return MENU_ITEMS.map((item) => {
-      const custom = overrides[item.id];
-      let img1 = item.image || "";
-      let img2 = item.image2 || "";
-
-      if (typeof custom === "object" && custom !== null) {
-        if (custom.image !== undefined) img1 = custom.image;
-        if (custom.image2 !== undefined) img2 = custom.image2;
-      } else if (Object.prototype.hasOwnProperty.call(overrides, item.id) && typeof custom === "string") {
-        img1 = custom;
-      }
-
-      const key2 = `${item.id}_2`;
-      if (Object.prototype.hasOwnProperty.call(overrides, key2) && typeof overrides[key2] === "string") {
-        img2 = overrides[key2];
-      }
-
-      return {
-        ...item,
-        image: img1,
-        image2: img2,
-      };
-    });
+    return MENU_ITEMS.map((item) => applyOverridesToItem(item, overrides));
   }, [cloudState, customImages]);
 
   const searchInputRef = useRef(null);

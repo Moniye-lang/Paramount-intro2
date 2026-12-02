@@ -8,14 +8,66 @@ function applyImagesToMenuData(filePath, updates) {
   let content = fs.readFileSync(filePath, 'utf8')
   let count = 0
 
-  for (const [key, url] of Object.entries(updates)) {
-    const isSecond = key.endsWith('_2')
-    const baseId = isSecond ? key.replace(/_2$/, '') : key
+  for (const [key, value] of Object.entries(updates)) {
+    let baseId = key
+    let field = 'image'
+    let isNumericField = false
+
+    if (key.endsWith('__name')) {
+      baseId = key.replace(/__name$/, '')
+      field = 'name'
+    } else if (key.endsWith('__price')) {
+      baseId = key.replace(/__price$/, '')
+      field = 'price'
+      isNumericField = true
+    } else if (key.endsWith('__priceRange')) {
+      baseId = key.replace(/__priceRange$/, '')
+      field = 'priceRange'
+    } else if (key.endsWith('_2')) {
+      baseId = key.replace(/_2$/, '')
+      field = 'image2'
+    }
+
     const escapedId = baseId.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&')
-    const field = isSecond ? 'image2' : 'image'
-    const regex = new RegExp(`(id:\\s*["']${escapedId}["'][\\s\\S]*?${field}:\\s*)["'](?:[^"'\\\\]|\\\\.)*["']`)
-    if (regex.test(content)) {
-      content = content.replace(regex, `$1${JSON.stringify(url || '')}`)
+    const itemBlockRegex = new RegExp(`\\{[^{}]*?id:\\s*["']${escapedId}["'][^{}]*?\\}`)
+    const match = content.match(itemBlockRegex)
+    if (!match) continue
+
+    let block = match[0]
+    let updatedBlock = block
+
+    if (isNumericField) {
+      const numericVal = value === '' || value === null || value === undefined ? 'null' : Number(value)
+      const valLiteral = numericVal === 'null' || Number.isNaN(numericVal) ? 'null' : String(numericVal)
+      const fieldRegex = new RegExp(`(price:\\s*)(?:null|\\d+(?:\\.\\d+)?)`)
+      if (fieldRegex.test(block)) {
+        updatedBlock = block.replace(fieldRegex, `$1${valLiteral}`)
+      } else {
+        updatedBlock = block.replace(/(\n\s*\})$/, `\n    price: ${valLiteral},$1`)
+      }
+    } else if (field === 'priceRange') {
+      const rangeStr = String(value || '').trim()
+      const fieldRegex = new RegExp(`(\\n?\\s*priceRange:\\s*)["'](?:[^"'\\\\]|\\\\.)*["'],?`)
+      if (rangeStr) {
+        if (fieldRegex.test(block)) {
+          updatedBlock = block.replace(fieldRegex, `$1${JSON.stringify(rangeStr)},`)
+        } else {
+          updatedBlock = block.replace(/(price:\s*(?:null|\d+(?:\.\d+)?),)/, `$1\n    priceRange: ${JSON.stringify(rangeStr)},`)
+        }
+      } else if (fieldRegex.test(block)) {
+        updatedBlock = block.replace(fieldRegex, '')
+      }
+    } else {
+      const fieldRegex = new RegExp(`(${field}:\\s*)["'](?:[^"'\\\\]|\\\\.)*["']`)
+      if (fieldRegex.test(block)) {
+        updatedBlock = block.replace(fieldRegex, `$1${JSON.stringify(value || '')}`)
+      } else {
+        updatedBlock = block.replace(/(name:\s*["'](?:[^"'\\]|\\.)*["'],)/, `$1\n    ${field}: ${JSON.stringify(value || '')},`)
+      }
+    }
+
+    if (updatedBlock !== block) {
+      content = content.replace(block, updatedBlock)
       count++
     }
   }

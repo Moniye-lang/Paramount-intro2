@@ -92,8 +92,9 @@ async function writeToRedis(config, updates, replaceAll = false) {
   }
   const args = [];
   for (const [k, v] of Object.entries(updates)) {
-    if (typeof k === "string" && k.length > 0 && k.length < 120) {
-      args.push(k, typeof v === "string" ? v : "");
+    if (typeof k === "string" && k.length > 0 && k.length < 160) {
+      const serialized = v === null || v === undefined ? "" : String(v);
+      args.push(k, serialized);
     }
   }
   if (args.length > 0) {
