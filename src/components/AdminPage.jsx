@@ -8,21 +8,43 @@ import {
 } from "../utils/menuOverrides";
 
 const STORAGE_KEY = "paramount_menu_images";
-const PIN_KEY = "paramount_admin_authenticated";
-const PIN_VALUE_KEY = "paramount_admin_pin";
-const DEFAULT_PIN = "paramount";
+const TOKEN_KEY = "paramount_admin_jwt";
+const USER_KEY = "paramount_admin_user";
 
 export default function AdminPage() {
-  const [isAuthenticated, setIsAuthenticated] = useState(() => {
+  const [authToken, setAuthToken] = useState(() => {
     try {
-      return localStorage.getItem(PIN_KEY) === "true";
+      return localStorage.getItem(TOKEN_KEY) || "";
     } catch {
-      return false;
+      return "";
     }
   });
-  const [pinInput, setPinInput] = useState("");
-  const [pinError, setPinError] = useState("");
-  const [pinChecking, setPinChecking] = useState(false);
+  const [currentUser, setCurrentUser] = useState(() => {
+    try {
+      const saved = localStorage.getItem(USER_KEY);
+      return saved ? JSON.parse(saved) : null;
+    } catch {
+      return null;
+    }
+  });
+  const isAuthenticated = Boolean(authToken);
+
+  const [loginUsername, setLoginUsername] = useState("");
+  const [loginPassword, setLoginPassword] = useState("");
+  const [loginError, setLoginError] = useState("");
+  const [loginChecking, setLoginChecking] = useState(false);
+
+  const [canManageUsers, setCanManageUsers] = useState(false);
+  const [jwtSecretConfigured, setJwtSecretConfigured] = useState(true);
+  const [adminsList, setAdminsList] = useState([]);
+  const [accountModalOpen, setAccountModalOpen] = useState(false);
+
+  // Create Admin & Password Change forms
+  const [newAdminUser, setNewAdminUser] = useState("");
+  const [newAdminPass, setNewAdminPass] = useState("");
+  const [currentPassInput, setCurrentPassInput] = useState("");
+  const [newPassInput, setNewPassInput] = useState("");
+  const [accountBusy, setAccountBusy] = useState(false);
 
   // Unified overrides map:
   //   [id] -> image1 URL
@@ -63,12 +85,26 @@ export default function AdminPage() {
   const toastTimerRef = useRef(null);
   const toolsRef = useRef(null);
 
-  const getActivePin = () => {
+  const saveSession = (token, userObj) => {
+    setAuthToken(token);
+    setCurrentUser(userObj);
     try {
-      return localStorage.getItem(PIN_VALUE_KEY) || DEFAULT_PIN;
-    } catch {
-      return DEFAULT_PIN;
-    }
+      localStorage.setItem(TOKEN_KEY, token);
+      localStorage.setItem(USER_KEY, JSON.stringify(userObj));
+    } catch {}
+  };
+
+  const clearSession = (message = "") => {
+    setAuthToken("");
+    setCurrentUser(null);
+    setAdminsList([]);
+    try {
+      localStorage.removeItem(TOKEN_KEY);
+      localStorage.removeItem(USER_KEY);
+      localStorage.removeItem("paramount_admin_authenticated");
+      localStorage.removeItem("paramount_admin_pin");
+    } catch {}
+    if (message) setLoginError(message);
   };
 
   const showToast = (message, type = "success") => {
@@ -89,12 +125,41 @@ export default function AdminPage() {
     return () => document.removeEventListener("mousedown", onDown);
   }, [toolsOpen]);
 
-  // Load cloud overrides when authenticated
+  // Verify JWT session + load live cloud overrides on mount
   useEffect(() => {
-    if (!isAuthenticated) return;
+    if (!authToken) return;
     let cancelled = false;
 
-    const loadCloud = async () => {
+    const loadSessionAndCloud = async () => {
+      try {
+        const authRes = await fetch("/api/auth", {
+          headers: { Authorization: `Bearer ${authToken}` },
+          cache: "no-store",
+        });
+        if (cancelled) return;
+
+        if (authRes.status === 401) {
+          clearSession("Your session expired. Please sign in again.");
+          return;
+        }
+
+        if (authRes.ok) {
+          const authData = await authRes.json();
+          if (cancelled) return;
+          if (authData.user) {
+            setCurrentUser(authData.user);
+            try {
+              localStorage.setItem(USER_KEY, JSON.stringify(authData.user));
+            } catch {}
+          }
+          setCanManageUsers(Boolean(authData.canManageUsers));
+          setJwtSecretConfigured(authData.jwtSecretConfigured !== false);
+          if (Array.isArray(authData.admins)) {
+            setAdminsList(authData.admins);
+          }
+        }
+      } catch {}
+
       try {
         const res = await fetch("/api/images", { cache: "no-store" });
         if (!res.ok) {
@@ -128,11 +193,11 @@ export default function AdminPage() {
       }
     };
 
-    loadCloud();
+    loadSessionAndCloud();
     return () => {
       cancelled = true;
     };
-  }, [isAuthenticated]);
+  }, [authToken]);
 
   const pushUpdatesToCloud = (
     updates,
@@ -140,25 +205,21 @@ export default function AdminPage() {
   ) => {
     writeChainRef.current = writeChainRef.current.then(async () => {
       if (cloudConfiguredRef.current === false && !forceAttempt) return;
+      if (!authToken) return;
       setCloudStatus("saving");
       try {
         const res = await fetch("/api/images", {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            "x-admin-pin": getActivePin(),
+            Authorization: `Bearer ${authToken}`,
           },
           body: JSON.stringify(replaceAll ? { images: updates } : { updates }),
         });
 
         if (res.status === 401) {
           setCloudStatus("error");
-          try {
-            localStorage.removeItem(PIN_KEY);
-            localStorage.removeItem(PIN_VALUE_KEY);
-          } catch {}
-          setIsAuthenticated(false);
-          setPinError("Admin PIN did not match server PIN. Please re-enter.");
+          clearSession("Session expired. Please sign in again.");
           return;
         }
 
@@ -215,66 +276,158 @@ export default function AdminPage() {
     scheduleCloudSync(updatesObj, immediate);
   };
 
-  // PIN Auth
-  const handleUnlock = async (e) => {
+  // JWT Sign In
+  const handleLogin = async (e) => {
     e.preventDefault();
-    const trimmed = pinInput.trim();
-    if (!trimmed) {
-      setPinError("Enter the admin PIN.");
+    const username = loginUsername.trim();
+    const password = loginPassword;
+    if (!username || !password) {
+      setLoginError("Enter your username and password.");
       return;
     }
 
-    setPinChecking(true);
+    setLoginChecking(true);
+    setLoginError("");
     try {
-      const res = await fetch("/api/images", {
+      const res = await fetch("/api/auth", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-admin-pin": trimmed,
-        },
-        body: JSON.stringify({ verifyOnly: true }),
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "login", username, password }),
       });
 
-      if (res.status === 401) {
-        setPinError("Incorrect PIN.");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.token) {
+        setLoginError(data.error || "Invalid username or password.");
         return;
       }
 
-      if (res.status === 503 || res.status === 404) {
-        if (trimmed.toLowerCase() !== DEFAULT_PIN.toLowerCase() && trimmed !== "1234") {
-          setPinError("Incorrect PIN.");
-          return;
-        }
-      }
-
-      setIsAuthenticated(true);
-      try {
-        localStorage.setItem(PIN_KEY, "true");
-        localStorage.setItem(PIN_VALUE_KEY, trimmed);
-      } catch {}
-      setPinError("");
+      saveSession(data.token, data.user);
+      setCanManageUsers(Boolean(data.canManageUsers));
+      setJwtSecretConfigured(data.jwtSecretConfigured !== false);
+      if (Array.isArray(data.admins)) setAdminsList(data.admins);
+      setLoginPassword("");
     } catch {
-      if (trimmed.toLowerCase() === DEFAULT_PIN.toLowerCase() || trimmed === "1234") {
-        setIsAuthenticated(true);
-        try {
-          localStorage.setItem(PIN_KEY, "true");
-          localStorage.setItem(PIN_VALUE_KEY, trimmed);
-        } catch {}
-        setPinError("");
-      } else {
-        setPinError("Incorrect PIN.");
-      }
+      setLoginError("Unable to reach authentication service.");
     } finally {
-      setPinChecking(false);
+      setLoginChecking(false);
     }
   };
 
   const handleLogout = () => {
+    clearSession("");
+  };
+
+  const handleCreateAdmin = async (e) => {
+    e.preventDefault();
+    const username = newAdminUser.trim();
+    const password = newAdminPass;
+    if (!username || password.length < 8) {
+      showToast("Username and password (min 8 chars) are required.", "error");
+      return;
+    }
+
+    setAccountBusy(true);
     try {
-      localStorage.removeItem(PIN_KEY);
-      localStorage.removeItem(PIN_VALUE_KEY);
-    } catch {}
-    setIsAuthenticated(false);
+      const res = await fetch("/api/auth", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ action: "create_admin", username, password }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 401) {
+        setAccountModalOpen(false);
+        clearSession("Session expired. Please sign in again.");
+        return;
+      }
+      if (!res.ok) {
+        showToast(data.error || "Could not create admin account.", "error");
+        return;
+      }
+      if (Array.isArray(data.admins)) setAdminsList(data.admins);
+      if (currentUser?.isDefaultCreds) {
+        setCurrentUser((prev) => (prev ? { ...prev, isDefaultCreds: false } : prev));
+      }
+      setNewAdminUser("");
+      setNewAdminPass("");
+      showToast(`Created admin "${username}".`, "success");
+    } catch {
+      showToast("Network error while creating admin.", "error");
+    } finally {
+      setAccountBusy(false);
+    }
+  };
+
+  const handleChangePassword = async (e) => {
+    e.preventDefault();
+    if (newPassInput.length < 8) {
+      showToast("New password must be at least 8 characters.", "error");
+      return;
+    }
+
+    setAccountBusy(true);
+    try {
+      const res = await fetch("/api/auth", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          action: "change_password",
+          currentPassword: currentPassInput,
+          newPassword: newPassInput,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 401 && !currentPassInput) {
+        setAccountModalOpen(false);
+        clearSession("Session expired. Please sign in again.");
+        return;
+      }
+      if (!res.ok) {
+        showToast(data.error || "Could not update password.", "error");
+        return;
+      }
+      if (data.token && data.user) {
+        saveSession(data.token, data.user);
+      }
+      if (Array.isArray(data.admins)) setAdminsList(data.admins);
+      setCurrentPassInput("");
+      setNewPassInput("");
+      showToast("Password updated.", "success");
+    } catch {
+      showToast("Network error while updating password.", "error");
+    } finally {
+      setAccountBusy(false);
+    }
+  };
+
+  const handleDeleteAdmin = async (username) => {
+    setAccountBusy(true);
+    try {
+      const res = await fetch("/api/auth", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ action: "delete_admin", username }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(data.error || "Could not remove admin.", "error");
+        return;
+      }
+      if (Array.isArray(data.admins)) setAdminsList(data.admins);
+      showToast(`Removed "${username}".`, "info");
+    } catch {
+      showToast("Network error while removing admin.", "error");
+    } finally {
+      setAccountBusy(false);
+    }
   };
 
   // Field update handlers
@@ -505,34 +658,49 @@ export default function AdminPage() {
               Paramount Menu Admin
             </h1>
             <p className="text-xs text-slate-400 mt-1">
-              Sign in to edit dishes, prices, and images
+              Sign in with your admin credentials
             </p>
           </div>
 
-          <form onSubmit={handleUnlock} className="space-y-4">
+          <form onSubmit={handleLogin} className="space-y-4">
             <div>
               <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                Admin PIN
+                Username
+              </label>
+              <input
+                type="text"
+                autoComplete="username"
+                value={loginUsername}
+                onChange={(e) => setLoginUsername(e.target.value)}
+                placeholder="Enter username"
+                autoFocus
+                className="w-full px-3.5 py-2.5 rounded-xl bg-[#08090C] border border-white/15 focus:border-[#DFB76C] focus:outline-none text-white text-sm placeholder:text-slate-600 transition-colors"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                Password
               </label>
               <input
                 type="password"
-                value={pinInput}
-                onChange={(e) => setPinInput(e.target.value)}
-                placeholder="Enter PIN"
-                autoFocus
-                className="w-full px-3.5 py-2.5 rounded-xl bg-[#08090C] border border-white/15 focus:border-[#DFB76C] focus:outline-none text-white text-center tracking-widest text-sm placeholder:text-slate-600 transition-colors"
+                autoComplete="current-password"
+                value={loginPassword}
+                onChange={(e) => setLoginPassword(e.target.value)}
+                placeholder="Enter password"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-[#08090C] border border-white/15 focus:border-[#DFB76C] focus:outline-none text-white text-sm placeholder:text-slate-600 transition-colors"
               />
-              {pinError && (
-                <p className="text-xs text-red-400 mt-1.5 text-center">{pinError}</p>
+              {loginError && (
+                <p className="text-xs text-red-400 mt-2">{loginError}</p>
               )}
             </div>
 
             <button
               type="submit"
-              disabled={pinChecking}
+              disabled={loginChecking}
               className="w-full py-2.5 px-4 bg-[#DFB76C] hover:bg-[#E7C47E] disabled:opacity-60 text-black font-semibold text-xs uppercase tracking-wider rounded-xl transition-colors cursor-pointer"
             >
-              {pinChecking ? "Checking..." : "Unlock"}
+              {loginChecking ? "Signing in..." : "Sign in"}
             </button>
 
             <div className="text-center pt-1">
@@ -622,6 +790,20 @@ export default function AdminPage() {
               className="px-3.5 py-2 bg-[#DFB76C] hover:bg-[#E7C47E] text-black font-semibold text-xs rounded-lg transition-colors cursor-pointer"
             >
               Save All
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setAccountModalOpen(true)}
+              className="px-3 py-2 bg-[#161922] hover:bg-[#1E222E] border border-white/10 text-slate-200 font-medium text-xs rounded-lg transition-colors cursor-pointer inline-flex items-center gap-2"
+            >
+              {currentUser?.isDefaultCreds && (
+                <span
+                  className="w-1.5 h-1.5 rounded-full bg-amber-400"
+                  title="Setup custom admin credentials"
+                />
+              )}
+              <span>Accounts</span>
             </button>
 
             <div className="relative" ref={toolsRef}>
@@ -1242,6 +1424,201 @@ export default function AdminPage() {
                 className="px-4 py-2 bg-[#DFB76C] hover:bg-[#E7C47E] text-black text-xs font-semibold rounded-lg cursor-pointer"
               >
                 Done
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Admin Credentials & Accounts Modal */}
+      {accountModalOpen && (
+        <div
+          onClick={() => setAccountModalOpen(false)}
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg max-h-[90vh] overflow-y-auto bg-[#111319] border border-white/15 rounded-2xl p-6 shadow-2xl space-y-5 text-xs"
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="font-bold text-base text-white">
+                  Admin Credentials
+                </h3>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Signed in as{" "}
+                  <span className="text-slate-200 font-medium">
+                    {currentUser?.username || "admin"}
+                  </span>{" "}
+                  (JWT session active)
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAccountModalOpen(false)}
+                className="text-slate-400 hover:text-white cursor-pointer"
+                aria-label="Close accounts modal"
+              >
+                <CloseIcon className="w-4 h-4" />
+              </button>
+            </div>
+
+            {currentUser?.isDefaultCreds && (
+              <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 leading-relaxed">
+                You are signed in with temporary default credentials. Create a custom admin account or update your password below to disable the default login.
+              </div>
+            )}
+
+            {!jwtSecretConfigured && (
+              <div className="p-3.5 rounded-xl bg-[#08090C] border border-white/10 text-slate-300 leading-relaxed">
+                For production hardening, add a random{" "}
+                <code className="text-white">JWT_SECRET</code> in Vercel Environment Variables and redeploy.
+              </div>
+            )}
+
+            {canManageUsers ? (
+              <>
+                {/* Create New Admin */}
+                <form
+                  onSubmit={handleCreateAdmin}
+                  className="p-4 rounded-xl bg-[#08090C] border border-white/10 space-y-3"
+                >
+                  <p className="font-semibold text-white">Create Admin Account</p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <input
+                      type="text"
+                      value={newAdminUser}
+                      onChange={(e) => setNewAdminUser(e.target.value)}
+                      placeholder="Username (min 3 chars)"
+                      className="px-3 py-2 bg-[#111319] border border-white/10 rounded-lg text-white text-xs focus:border-[#DFB76C] focus:outline-none placeholder:text-slate-600"
+                    />
+                    <input
+                      type="password"
+                      value={newAdminPass}
+                      onChange={(e) => setNewAdminPass(e.target.value)}
+                      placeholder="Password (min 8 chars)"
+                      className="px-3 py-2 bg-[#111319] border border-white/10 rounded-lg text-white text-xs focus:border-[#DFB76C] focus:outline-none placeholder:text-slate-600"
+                    />
+                  </div>
+                  <div className="flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={accountBusy}
+                      className="px-3.5 py-1.5 bg-[#DFB76C] hover:bg-[#E7C47E] disabled:opacity-60 text-black font-semibold rounded-lg cursor-pointer transition-colors"
+                    >
+                      Create Admin
+                    </button>
+                  </div>
+                </form>
+
+                {/* Change Current Password */}
+                <form
+                  onSubmit={handleChangePassword}
+                  className="p-4 rounded-xl bg-[#08090C] border border-white/10 space-y-3"
+                >
+                  <p className="font-semibold text-white">
+                    Change Password ({currentUser?.username || "admin"})
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <input
+                      type="password"
+                      value={currentPassInput}
+                      onChange={(e) => setCurrentPassInput(e.target.value)}
+                      placeholder="Current password"
+                      className="px-3 py-2 bg-[#111319] border border-white/10 rounded-lg text-white text-xs focus:border-[#DFB76C] focus:outline-none placeholder:text-slate-600"
+                    />
+                    <input
+                      type="password"
+                      value={newPassInput}
+                      onChange={(e) => setNewPassInput(e.target.value)}
+                      placeholder="New password (min 8 chars)"
+                      className="px-3 py-2 bg-[#111319] border border-white/10 rounded-lg text-white text-xs focus:border-[#DFB76C] focus:outline-none placeholder:text-slate-600"
+                    />
+                  </div>
+                  <div className="flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={accountBusy}
+                      className="px-3.5 py-1.5 bg-[#191C26] hover:bg-[#222634] disabled:opacity-60 border border-white/10 text-slate-200 font-medium rounded-lg cursor-pointer transition-colors"
+                    >
+                      Update Password
+                    </button>
+                  </div>
+                </form>
+
+                {/* Saved Admin Accounts */}
+                <div className="p-4 rounded-xl bg-[#08090C] border border-white/10 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <p className="font-semibold text-white">Saved Admins</p>
+                    <span className="text-[11px] text-slate-500">
+                      {adminsList.length} total
+                    </span>
+                  </div>
+                  {adminsList.length === 0 ? (
+                    <p className="text-slate-400">
+                      No custom admin accounts saved yet. Create one above to replace the bootstrap login.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-white/5">
+                      {adminsList.map((admin) => {
+                        const isSelf =
+                          admin.username.toLowerCase() ===
+                          (currentUser?.username || "").toLowerCase();
+                        return (
+                          <div
+                            key={admin.username}
+                            className="py-2 flex items-center justify-between gap-3"
+                          >
+                            <div>
+                              <span className="text-slate-200 font-medium">
+                                {admin.username}
+                              </span>
+                              {isSelf && (
+                                <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-white/5 text-slate-400">
+                                  you
+                                </span>
+                              )}
+                            </div>
+                            {!isSelf && adminsList.length > 1 && (
+                              <button
+                                type="button"
+                                disabled={accountBusy}
+                                onClick={() => handleDeleteAdmin(admin.username)}
+                                className="text-[11px] text-slate-400 hover:text-red-400 transition-colors cursor-pointer"
+                              >
+                                Remove
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </>
+            ) : (
+              <div className="p-4 rounded-xl bg-[#08090C] border border-white/10 space-y-2 leading-relaxed text-slate-300">
+                <p className="font-semibold text-[#DFB76C]">
+                  Storage Required for In-App Admin Accounts
+                </p>
+                <p>
+                  To create and manage multiple admin accounts directly in the browser, connect Upstash Redis in Vercel Storage (so password hashes stay private outside your git repository).
+                </p>
+                <p className="text-slate-400">
+                  Alternatively, set <code className="text-white">ADMIN_USERNAME</code>,{" "}
+                  <code className="text-white">ADMIN_PASSWORD</code>, and{" "}
+                  <code className="text-white">JWT_SECRET</code> in Vercel Environment Variables.
+                </p>
+              </div>
+            )}
+
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setAccountModalOpen(false)}
+                className="px-4 py-2 bg-[#161922] hover:bg-[#1E222E] border border-white/10 text-slate-200 text-xs font-medium rounded-lg cursor-pointer"
+              >
+                Close
               </button>
             </div>
           </div>

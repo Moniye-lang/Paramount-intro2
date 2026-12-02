@@ -3,6 +3,14 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { resolve } from 'path'
 import fs from 'fs'
+import {
+  signJwt,
+  verifyJwt,
+  getBearerToken,
+  hashPassword,
+  verifyPassword,
+  safeEqualString,
+} from './api/_jwt.js'
 
 function applyImagesToMenuData(filePath, updates) {
   let content = fs.readFileSync(filePath, 'utf8')
@@ -93,11 +101,235 @@ function readJsonBody(req) {
   })
 }
 
-// Custom dev middleware plugin to save menu image URLs directly to src/data/menuData.js during local dev
+function readDevAdmins() {
+  const adminsPath = resolve(__dirname, '.paramount-dev-admins.json')
+  try {
+    if (!fs.existsSync(adminsPath)) return {}
+    return JSON.parse(fs.readFileSync(adminsPath, 'utf8') || '{}')
+  } catch {
+    return {}
+  }
+}
+
+function writeDevAdmins(admins) {
+  const adminsPath = resolve(__dirname, '.paramount-dev-admins.json')
+  fs.writeFileSync(adminsPath, JSON.stringify(admins, null, 2), 'utf8')
+}
+
+function sanitizeDevAdmins(admins) {
+  return Object.values(admins).map(({ username, role, createdAt, createdBy }) => ({
+    username,
+    role,
+    createdAt,
+    createdBy,
+  }))
+}
+
+// Custom dev middleware plugin to handle local JWT auth & menu writes to src/data/menuData.js
 function menuSavePlugin() {
   return {
     name: 'paramount-menu-save',
     configureServer(server) {
+      server.middlewares.use('/api/auth', async (req, res) => {
+        res.setHeader('Content-Type', 'application/json')
+        res.setHeader('Cache-Control', 'no-store')
+
+        if (req.method === 'GET') {
+          const payload = verifyJwt(getBearerToken(req))
+          if (!payload) {
+            res.statusCode = 401
+            res.end(JSON.stringify({ authenticated: false, error: 'Invalid or expired session.' }))
+            return
+          }
+          const admins = readDevAdmins()
+          res.end(
+            JSON.stringify({
+              authenticated: true,
+              user: {
+                username: payload.username || payload.sub,
+                role: payload.role || 'admin',
+                isDefaultCreds: Boolean(payload.isDefaultCreds) && Object.keys(admins).length === 0,
+              },
+              canManageUsers: true,
+              admins: sanitizeDevAdmins(admins),
+              jwtSecretConfigured: true,
+            })
+          )
+          return
+        }
+
+        if (req.method !== 'POST') {
+          res.statusCode = 405
+          res.end(JSON.stringify({ error: 'Method Not Allowed' }))
+          return
+        }
+
+        try {
+          const body = await readJsonBody(req)
+          const action = body.action || 'login'
+          const admins = readDevAdmins()
+
+          if (action === 'login') {
+            const username = String(body.username || '').trim()
+            const password = String(body.password || '')
+            const norm = username.toLowerCase()
+            let matched = null
+            let isDefaultCreds = false
+
+            if (admins[norm] && verifyPassword(password, admins[norm].passwordHash)) {
+              matched = { username: admins[norm].username, role: admins[norm].role || 'admin' }
+            } else if (
+              Object.keys(admins).length === 0 &&
+              norm === 'admin' &&
+              safeEqualString(password, 'paramount')
+            ) {
+              matched = { username: 'admin', role: 'admin' }
+              isDefaultCreds = true
+            }
+
+            if (!matched) {
+              res.statusCode = 401
+              res.end(JSON.stringify({ error: 'Invalid username or password.' }))
+              return
+            }
+
+            const { token, expiresAt } = signJwt({
+              sub: matched.username,
+              username: matched.username,
+              role: matched.role,
+              isDefaultCreds,
+            })
+
+            res.end(
+              JSON.stringify({
+                token,
+                expiresAt,
+                user: { ...matched, isDefaultCreds },
+                canManageUsers: true,
+                admins: sanitizeDevAdmins(admins),
+                jwtSecretConfigured: true,
+              })
+            )
+            return
+          }
+
+          const session = verifyJwt(getBearerToken(req))
+          if (!session) {
+            res.statusCode = 401
+            res.end(JSON.stringify({ error: 'Session expired. Please sign in again.' }))
+            return
+          }
+
+          if (action === 'create_admin') {
+            const username = String(body.username || '').trim()
+            const password = String(body.password || '')
+            if (!/^[a-zA-Z0-9._@-]{3,40}$/.test(username)) {
+              res.statusCode = 400
+              res.end(JSON.stringify({ error: 'Username must be 3-40 characters (letters, numbers, ., _, -, @).' }))
+              return
+            }
+            if (password.length < 8) {
+              res.statusCode = 400
+              res.end(JSON.stringify({ error: 'Password must be at least 8 characters.' }))
+              return
+            }
+            if (admins[username.toLowerCase()]) {
+              res.statusCode = 409
+              res.end(JSON.stringify({ error: `Admin "${username}" already exists.` }))
+              return
+            }
+            admins[username.toLowerCase()] = {
+              username,
+              passwordHash: hashPassword(password),
+              role: 'admin',
+              createdAt: new Date().toISOString(),
+              createdBy: session.username || session.sub,
+            }
+            writeDevAdmins(admins)
+            res.end(JSON.stringify({ ok: true, admins: sanitizeDevAdmins(admins), bootstrapDisabled: true }))
+            return
+          }
+
+          if (action === 'change_password') {
+            const currentPassword = String(body.currentPassword || '')
+            const newPassword = String(body.newPassword || '')
+            const currentUsername = String(session.username || session.sub || '').trim()
+            const norm = currentUsername.toLowerCase()
+            if (newPassword.length < 8) {
+              res.statusCode = 400
+              res.end(JSON.stringify({ error: 'New password must be at least 8 characters.' }))
+              return
+            }
+            const stored = admins[norm]
+            const valid = stored
+              ? verifyPassword(currentPassword, stored.passwordHash)
+              : Object.keys(admins).length === 0 && norm === 'admin' && safeEqualString(currentPassword, 'paramount')
+
+            if (!valid) {
+              res.statusCode = 401
+              res.end(JSON.stringify({ error: 'Current password is incorrect.' }))
+              return
+            }
+            const record = {
+              username: stored?.username || currentUsername,
+              passwordHash: hashPassword(newPassword),
+              role: 'admin',
+              createdAt: stored?.createdAt || new Date().toISOString(),
+              createdBy: stored?.createdBy || currentUsername,
+            }
+            admins[norm] = record
+            writeDevAdmins(admins)
+            const { token, expiresAt } = signJwt({
+              sub: record.username,
+              username: record.username,
+              role: record.role,
+              isDefaultCreds: false,
+            })
+            res.end(
+              JSON.stringify({
+                ok: true,
+                token,
+                expiresAt,
+                user: { username: record.username, role: record.role, isDefaultCreds: false },
+                admins: sanitizeDevAdmins(admins),
+              })
+            )
+            return
+          }
+
+          if (action === 'delete_admin') {
+            const target = String(body.username || '').trim()
+            const targetNorm = target.toLowerCase()
+            const currentNorm = String(session.username || session.sub || '').toLowerCase()
+            if (!target || !admins[targetNorm]) {
+              res.statusCode = 404
+              res.end(JSON.stringify({ error: 'Admin account not found.' }))
+              return
+            }
+            if (targetNorm === currentNorm) {
+              res.statusCode = 400
+              res.end(JSON.stringify({ error: 'You cannot delete your own active account.' }))
+              return
+            }
+            if (Object.keys(admins).length <= 1) {
+              res.statusCode = 400
+              res.end(JSON.stringify({ error: 'Cannot delete the last remaining admin account.' }))
+              return
+            }
+            delete admins[targetNorm]
+            writeDevAdmins(admins)
+            res.end(JSON.stringify({ ok: true, admins: sanitizeDevAdmins(admins) }))
+            return
+          }
+
+          res.statusCode = 400
+          res.end(JSON.stringify({ error: 'Unsupported auth action.' }))
+        } catch (err) {
+          res.statusCode = 500
+          res.end(JSON.stringify({ error: err.message }))
+        }
+      })
+
       server.middlewares.use('/api/images', async (req, res) => {
         res.setHeader('Content-Type', 'application/json')
         res.setHeader('Cache-Control', 'no-store')
@@ -108,18 +340,14 @@ function menuSavePlugin() {
         }
 
         if (req.method === 'POST') {
+          const session = verifyJwt(getBearerToken(req))
+          if (!session) {
+            res.statusCode = 401
+            res.end(JSON.stringify({ error: 'Session expired or unauthorized.' }))
+            return
+          }
           try {
             const body = await readJsonBody(req)
-            if (body.verifyOnly) {
-              const pin = String(req.headers['x-admin-pin'] || '').trim().toLowerCase()
-              if (pin !== 'paramount' && pin !== '1234') {
-                res.statusCode = 401
-                res.end(JSON.stringify({ error: 'Invalid admin PIN.' }))
-                return
-              }
-              res.end(JSON.stringify({ ok: true, configured: true, backend: 'Local Project (menuData.js)' }))
-              return
-            }
             const updates = body.updates || body.images
             if (!updates || typeof updates !== 'object') {
               res.statusCode = 400
