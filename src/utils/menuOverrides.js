@@ -11,6 +11,49 @@ export function cleanImageUrl(raw) {
   return trimmed;
 }
 
+export function parseJsonArray(raw) {
+  if (Array.isArray(raw)) return raw;
+  if (typeof raw !== "string" || !raw.trim()) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function slugifyCategoryId(name, existingIds = new Set()) {
+  const base =
+    String(name || "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 32) || "category";
+
+  if (!existingIds.has(base) && base !== "all") return base;
+  let counter = 2;
+  while (existingIds.has(`${base}-${counter}`)) {
+    counter++;
+  }
+  return `${base}-${counter}`;
+}
+
+export function createDishId(categoryId, existingIds = new Set()) {
+  const prefix =
+    String(categoryId || "dish")
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, "")
+      .slice(0, 4) || "dish";
+
+  let candidate = "";
+  do {
+    const rand = Math.random().toString(36).slice(2, 6);
+    const stamp = Date.now().toString(36).slice(-4);
+    candidate = `${prefix}-${stamp}${rand}`;
+  } while (existingIds.has(candidate));
+  return candidate;
+}
+
 export function applyOverridesToItem(item, overrides) {
   if (!overrides || typeof overrides !== "object") {
     return item;
@@ -35,11 +78,28 @@ export function applyOverridesToItem(item, overrides) {
   }
 
   const nameKey = `${item.id}__name`;
-  const name = hasOwn(nameKey) && typeof overrides[nameKey] === "string" && overrides[nameKey].trim()
-    ? overrides[nameKey]
-    : typeof custom === "object" && custom?.name
-    ? custom.name
-    : item.name;
+  const name =
+    hasOwn(nameKey) && typeof overrides[nameKey] === "string" && overrides[nameKey].trim()
+      ? overrides[nameKey]
+      : typeof custom === "object" && custom?.name
+      ? custom.name
+      : item.name;
+
+  const descKey = `${item.id}__description`;
+  const description =
+    hasOwn(descKey) && typeof overrides[descKey] === "string"
+      ? overrides[descKey]
+      : typeof custom === "object" && custom?.description !== undefined
+      ? custom.description
+      : item.description || "";
+
+  const catKey = `${item.id}__category`;
+  const category =
+    hasOwn(catKey) && typeof overrides[catKey] === "string" && overrides[catKey].trim()
+      ? overrides[catKey].trim()
+      : typeof custom === "object" && custom?.category
+      ? custom.category
+      : item.category;
 
   const priceKey = `${item.id}__price`;
   let price = item.price;
@@ -66,7 +126,9 @@ export function applyOverridesToItem(item, overrides) {
 
   return {
     ...item,
+    category,
     name,
+    description,
     price,
     ...(priceRange ? { priceRange } : { priceRange: undefined }),
     image,
@@ -74,9 +136,113 @@ export function applyOverridesToItem(item, overrides) {
   };
 }
 
+export function resolveMenuData(baseItems, baseCategories, overrides) {
+  const safeOverrides = overrides && typeof overrides === "object" ? overrides : {};
+  const deletedCatIds = new Set(
+    parseJsonArray(safeOverrides.__deleted_categories).filter((id) => id && id !== "all")
+  );
+  const deletedItemIds = new Set(parseJsonArray(safeOverrides.__deleted_items).filter(Boolean));
+  const customCategories = parseJsonArray(safeOverrides.__custom_categories).filter(
+    (c) => c && typeof c.id === "string" && c.id && c.id !== "all" && typeof c.name === "string" && c.name.trim()
+  );
+  const customItems = parseJsonArray(safeOverrides.__custom_items).filter(
+    (i) => i && typeof i.id === "string" && i.id && typeof i.name === "string"
+  );
+
+  // Merge active categories without duplicate IDs
+  const seenCatIds = new Set();
+  const categories = [];
+  const deletedCategories = [];
+
+  for (const cat of baseCategories) {
+    if (!cat || !cat.id || seenCatIds.has(cat.id)) continue;
+    seenCatIds.add(cat.id);
+    if (cat.id !== "all" && deletedCatIds.has(cat.id)) {
+      deletedCategories.push(cat);
+      continue;
+    }
+    categories.push(cat);
+  }
+
+  const customCategoryIds = new Set();
+  for (const cat of customCategories) {
+    customCategoryIds.add(cat.id);
+    if (seenCatIds.has(cat.id) || deletedCatIds.has(cat.id)) continue;
+    seenCatIds.add(cat.id);
+    categories.push({
+      id: cat.id,
+      name: cat.name.trim(),
+      ...(cat.note ? { note: String(cat.note).trim() } : {}),
+    });
+  }
+
+  const activeCatIdSet = new Set(categories.filter((c) => c.id !== "all").map((c) => c.id));
+
+  // Merge items without duplicate IDs
+  const seenItemIds = new Set();
+  const baseItemIds = new Set();
+  const customItemIds = new Set();
+  const combinedRaw = [];
+
+  for (const item of baseItems) {
+    if (!item || !item.id || seenItemIds.has(item.id)) continue;
+    seenItemIds.add(item.id);
+    baseItemIds.add(item.id);
+    combinedRaw.push(item);
+  }
+
+  for (const item of customItems) {
+    customItemIds.add(item.id);
+    if (seenItemIds.has(item.id)) continue;
+    seenItemIds.add(item.id);
+    combinedRaw.push({
+      id: item.id,
+      category: item.category || "starters",
+      name: item.name,
+      image: item.image || "",
+      image2: item.image2 || "",
+      price: item.price ?? null,
+      ...(item.priceRange ? { priceRange: item.priceRange } : {}),
+      ...(item.time ? { time: item.time } : {}),
+      description: item.description || "",
+    });
+  }
+
+  const items = [];
+  const deletedItems = [];
+
+  for (const rawItem of combinedRaw) {
+    const merged = applyOverridesToItem(rawItem, safeOverrides);
+    if (deletedItemIds.has(rawItem.id)) {
+      if (baseItemIds.has(rawItem.id)) {
+        deletedItems.push({ base: rawItem, merged });
+      }
+      continue;
+    }
+    if (!activeCatIdSet.has(merged.category)) {
+      continue;
+    }
+    items.push({ base: rawItem, merged });
+  }
+
+  return {
+    categories,
+    items,
+    deletedItems,
+    deletedCategories,
+    customItemIds,
+    customCategoryIds,
+  };
+}
+
 export function buildMenuDataSource(items, categories, overrides) {
-  const updatedItems = items.map((item) => {
-    const merged = applyOverridesToItem(item, overrides);
+  const { categories: resolvedCategories, items: resolvedItems } = resolveMenuData(
+    items,
+    categories,
+    overrides
+  );
+
+  const cleanedItems = resolvedItems.map(({ merged }) => {
     if (!merged.priceRange) {
       const { priceRange: _removed, ...rest } = merged;
       return rest;
@@ -85,8 +251,8 @@ export function buildMenuDataSource(items, categories, overrides) {
   });
 
   return `// Paramount Place Official Dining & Lounge Menu\n// Generated via Paramount Menu Admin\n\nexport const CATEGORIES = ${JSON.stringify(
-    categories,
+    resolvedCategories,
     null,
     2
-  )};\n\nexport const MENU_ITEMS = ${JSON.stringify(updatedItems, null, 2)};\n`;
+  )};\n\nexport const MENU_ITEMS = ${JSON.stringify(cleanedItems, null, 2)};\n`;
 }

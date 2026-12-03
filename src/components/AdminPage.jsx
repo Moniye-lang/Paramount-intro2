@@ -3,7 +3,10 @@ import { MENU_ITEMS, CATEGORIES } from "../data/menuData";
 import { SearchIcon, CloseIcon } from "./Icons";
 import {
   cleanImageUrl,
-  applyOverridesToItem,
+  parseJsonArray,
+  slugifyCategoryId,
+  createDishId,
+  resolveMenuData,
   buildMenuDataSource,
 } from "../utils/menuOverrides";
 
@@ -73,6 +76,22 @@ export default function AdminPage() {
   const [jsonInput, setJsonInput] = useState("");
   const [setupModalOpen, setSetupModalOpen] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
+
+  // Dish & Category management modals/states
+  const [addDishModalOpen, setAddDishModalOpen] = useState(false);
+  const [newDishName, setNewDishName] = useState("");
+  const [newDishCategory, setNewDishCategory] = useState("");
+  const [newDishPrice, setNewDishPrice] = useState("");
+  const [newDishPriceRange, setNewDishPriceRange] = useState("");
+  const [newDishDesc, setNewDishDesc] = useState("");
+  const [newDishTime, setNewDishTime] = useState("");
+  const [newDishImage, setNewDishImage] = useState("");
+  const [confirmDeleteDishId, setConfirmDeleteDishId] = useState(null);
+
+  const [categoriesModalOpen, setCategoriesModalOpen] = useState(false);
+  const [newCatName, setNewCatName] = useState("");
+  const [newCatNote, setNewCatNote] = useState("");
+  const [confirmDeleteCatId, setConfirmDeleteCatId] = useState(null);
 
   const [cloudStatus, setCloudStatus] = useState("checking"); // "checking" | "ready" | "unconfigured" | "saving" | "synced" | "error"
   const [cloudBackend, setCloudBackend] = useState("");
@@ -461,16 +480,212 @@ export default function AdminPage() {
     applyLocalOverrides({ [`${itemId}__priceRange`]: value }, false);
   };
 
+  const handleDescriptionChange = (itemId, value) => {
+    applyLocalOverrides({ [`${itemId}__description`]: value }, false);
+  };
+
+  const handleCategoryChange = (itemId, value) => {
+    applyLocalOverrides({ [`${itemId}__category`]: value }, true);
+  };
+
   const handleResetItem = (item) => {
     const resetUpdates = {
       [item.id]: item.image || "",
       [`${item.id}_2`]: item.image2 || "",
       [`${item.id}__name`]: item.name,
+      [`${item.id}__description`]: item.description || "",
+      [`${item.id}__category`]: item.category,
       [`${item.id}__price`]: item.price ?? "",
       [`${item.id}__priceRange`]: item.priceRange || "",
     };
     applyLocalOverrides(resetUpdates, true);
     showToast(`Reset "${item.name}" to default.`, "info");
+  };
+
+  // Resolve active categories, active dishes, and deleted items
+  const {
+    categories: activeCategories,
+    items: resolvedItems,
+    deletedItems,
+    deletedCategories,
+    customItemIds,
+    customCategoryIds,
+  } = useMemo(() => resolveMenuData(MENU_ITEMS, CATEGORIES, overrides), [overrides]);
+
+  useEffect(() => {
+    if (
+      selectedCategory !== "all" &&
+      !activeCategories.some((c) => c.id === selectedCategory)
+    ) {
+      setSelectedCategory("all");
+    }
+  }, [selectedCategory, activeCategories]);
+
+  useEffect(() => {
+    if (filterMode === "removed" && deletedItems.length === 0) {
+      setFilterMode("all");
+    }
+  }, [filterMode, deletedItems.length]);
+
+  const openAddDishModal = () => {
+    const defaultCat =
+      selectedCategory !== "all"
+        ? selectedCategory
+        : activeCategories.find((c) => c.id !== "all")?.id || "starters";
+    setNewDishName("");
+    setNewDishCategory(defaultCat);
+    setNewDishPrice("");
+    setNewDishPriceRange("");
+    setNewDishDesc("");
+    setNewDishTime("");
+    setNewDishImage("");
+    setAddDishModalOpen(true);
+  };
+
+  const handleAddDish = (e) => {
+    e.preventDefault();
+    const name = newDishName.trim();
+    if (!name) {
+      showToast("Dish name is required.", "error");
+      return;
+    }
+    const category =
+      newDishCategory ||
+      activeCategories.find((c) => c.id !== "all")?.id ||
+      "starters";
+
+    const existingIds = new Set([
+      ...MENU_ITEMS.map((m) => m.id),
+      ...parseJsonArray(overrides.__custom_items).map((m) => m.id),
+    ]);
+    const id = createDishId(category, existingIds);
+
+    const parsedPrice =
+      newDishPrice.trim() === "" ? null : Number(newDishPrice.trim());
+    const price =
+      parsedPrice !== null && Number.isFinite(parsedPrice) && parsedPrice >= 0
+        ? parsedPrice
+        : null;
+
+    const newItem = {
+      id,
+      category,
+      name,
+      image: cleanImageUrl(newDishImage),
+      image2: "",
+      price,
+      ...(newDishPriceRange.trim()
+        ? { priceRange: newDishPriceRange.trim() }
+        : {}),
+      ...(newDishTime.trim() ? { time: newDishTime.trim() } : {}),
+      description: newDishDesc.trim(),
+    };
+
+    const nextCustom = [...parseJsonArray(overrides.__custom_items), newItem];
+    applyLocalOverrides({ __custom_items: JSON.stringify(nextCustom) }, true);
+    setAddDishModalOpen(false);
+    if (selectedCategory !== "all" && selectedCategory !== category) {
+      setSelectedCategory(category);
+    }
+    if (filterMode === "removed") setFilterMode("all");
+    showToast(`Added "${name}".`, "success");
+  };
+
+  const handleDeleteDish = (dish) => {
+    const currentCustom = parseJsonArray(overrides.__custom_items);
+    const nextCustom = currentCustom.filter((i) => i.id !== dish.id);
+    const updates = {
+      __custom_items: JSON.stringify(nextCustom),
+    };
+
+    if (MENU_ITEMS.some((m) => m.id === dish.id)) {
+      const currentDeleted = parseJsonArray(overrides.__deleted_items);
+      if (!currentDeleted.includes(dish.id)) {
+        updates.__deleted_items = JSON.stringify([...currentDeleted, dish.id]);
+      }
+    }
+
+    applyLocalOverrides(updates, true);
+    setConfirmDeleteDishId(null);
+    showToast(`Removed "${dish.name}".`, "info");
+  };
+
+  const handleRestoreDish = (dishId) => {
+    const currentDeleted = parseJsonArray(overrides.__deleted_items);
+    const nextDeleted = currentDeleted.filter((id) => id !== dishId);
+    applyLocalOverrides({ __deleted_items: JSON.stringify(nextDeleted) }, true);
+    showToast("Dish restored.", "success");
+  };
+
+  const handleAddCategory = (e) => {
+    e.preventDefault();
+    const name = newCatName.trim();
+    if (!name) {
+      showToast("Category name is required.", "error");
+      return;
+    }
+
+    const allKnownIds = new Set([
+      ...CATEGORIES.map((c) => c.id),
+      ...parseJsonArray(overrides.__custom_categories).map((c) => c.id),
+    ]);
+    const id = slugifyCategoryId(name, allKnownIds);
+    const note = newCatNote.trim();
+    const newCat = { id, name, ...(note ? { note } : {}) };
+
+    const nextCustomCats = [
+      ...parseJsonArray(overrides.__custom_categories),
+      newCat,
+    ];
+    applyLocalOverrides(
+      { __custom_categories: JSON.stringify(nextCustomCats) },
+      true
+    );
+    setNewCatName("");
+    setNewCatNote("");
+    showToast(`Added category "${name}".`, "success");
+  };
+
+  const handleDeleteCategory = (cat) => {
+    if (!cat || cat.id === "all") return;
+    const currentCustomCats = parseJsonArray(overrides.__custom_categories);
+    const nextCustomCats = currentCustomCats.filter((c) => c.id !== cat.id);
+    const updates = {
+      __custom_categories: JSON.stringify(nextCustomCats),
+    };
+
+    if (CATEGORIES.some((c) => c.id === cat.id)) {
+      const currentDeletedCats = parseJsonArray(overrides.__deleted_categories);
+      if (!currentDeletedCats.includes(cat.id)) {
+        updates.__deleted_categories = JSON.stringify([
+          ...currentDeletedCats,
+          cat.id,
+        ]);
+      }
+    } else {
+      // Also clean up custom dishes that belonged solely to this custom category
+      const currentCustomItems = parseJsonArray(overrides.__custom_items);
+      const nextCustomItems = currentCustomItems.filter(
+        (i) => i.category !== cat.id
+      );
+      if (nextCustomItems.length !== currentCustomItems.length) {
+        updates.__custom_items = JSON.stringify(nextCustomItems);
+      }
+    }
+
+    applyLocalOverrides(updates, true);
+    setConfirmDeleteCatId(null);
+    showToast(`Removed category "${cat.name}".`, "info");
+  };
+
+  const handleRestoreCategory = (catId) => {
+    const currentDeletedCats = parseJsonArray(overrides.__deleted_categories);
+    const nextDeletedCats = currentDeletedCats.filter((id) => id !== catId);
+    applyLocalOverrides(
+      { __deleted_categories: JSON.stringify(nextDeletedCats) },
+      true
+    );
+    showToast("Category restored.", "success");
   };
 
   // File upload compression -> base64
@@ -588,17 +803,20 @@ export default function AdminPage() {
 
   // Merge all items cleanly for display and counting
   const mergedItems = useMemo(() => {
-    return MENU_ITEMS.map((item) => {
-      const merged = applyOverridesToItem(item, overrides);
+    return resolvedItems.map(({ base, merged }) => {
+      const isCustom = customItemIds.has(base.id);
       const isModified =
-        merged.name !== item.name ||
-        (merged.price ?? null) !== (item.price ?? null) ||
-        (merged.priceRange || "") !== (item.priceRange || "") ||
-        (merged.image || "") !== (item.image || "") ||
-        (merged.image2 || "") !== (item.image2 || "");
-      return { base: item, merged, isModified };
+        !isCustom &&
+        (merged.name !== base.name ||
+          (merged.description || "") !== (base.description || "") ||
+          merged.category !== base.category ||
+          (merged.price ?? null) !== (base.price ?? null) ||
+          (merged.priceRange || "") !== (base.priceRange || "") ||
+          (merged.image || "") !== (base.image || "") ||
+          (merged.image2 || "") !== (base.image2 || ""));
+      return { base, merged, isModified, isCustom };
     });
-  }, [overrides]);
+  }, [resolvedItems, customItemIds]);
 
   const counts = useMemo(() => {
     let withImage = 0;
@@ -614,13 +832,15 @@ export default function AdminPage() {
       withImage,
       missing: mergedItems.length - withImage,
       dual,
+      removed: deletedItems.length,
     };
-  }, [mergedItems]);
+  }, [mergedItems, deletedItems.length]);
 
   const filteredItems = useMemo(() => {
     const q = searchQuery.toLowerCase().trim();
-    return mergedItems.filter(({ base, merged }) => {
-      if (selectedCategory !== "all" && base.category !== selectedCategory) {
+    const source = filterMode === "removed" ? deletedItems : mergedItems;
+    return source.filter(({ base, merged }) => {
+      if (selectedCategory !== "all" && merged.category !== selectedCategory) {
         return false;
       }
       const has1 = Boolean(merged.image?.trim());
@@ -635,13 +855,13 @@ export default function AdminPage() {
         const match =
           merged.name.toLowerCase().includes(q) ||
           base.id.toLowerCase().includes(q) ||
-          base.category.toLowerCase().includes(q) ||
+          merged.category.toLowerCase().includes(q) ||
           (merged.description || "").toLowerCase().includes(q);
         if (!match) return false;
       }
       return true;
     });
-  }, [mergedItems, selectedCategory, filterMode, searchQuery]);
+  }, [mergedItems, deletedItems, selectedCategory, filterMode, searchQuery]);
 
   // Lock screen
   if (!isAuthenticated) {
@@ -905,35 +1125,59 @@ export default function AdminPage() {
               )}
             </div>
 
-            <div className="flex items-center p-1 bg-[#08090C] border border-white/10 rounded-xl overflow-x-auto no-scrollbar">
-              {[
-                { key: "all", label: "All", count: counts.total },
-                { key: "missing", label: "No Image", count: counts.missing },
-                { key: "has_image", label: "With Image", count: counts.withImage },
-                { key: "dual", label: "Dual", count: counts.dual },
-              ].map((tab) => {
-                const active = filterMode === tab.key;
-                return (
-                  <button
-                    key={tab.key}
-                    type="button"
-                    onClick={() => setFilterMode(tab.key)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                      active
-                        ? "bg-[#DFB76C] text-black font-semibold"
-                        : "text-slate-400 hover:text-white"
-                    }`}
-                  >
-                    {tab.label} <span className="opacity-70">({tab.count})</span>
-                  </button>
-                );
-              })}
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center p-1 bg-[#08090C] border border-white/10 rounded-xl overflow-x-auto no-scrollbar">
+                {[
+                  { key: "all", label: "All", count: counts.total },
+                  { key: "missing", label: "No Image", count: counts.missing },
+                  { key: "has_image", label: "With Image", count: counts.withImage },
+                  { key: "dual", label: "Dual", count: counts.dual },
+                  ...(counts.removed > 0
+                    ? [{ key: "removed", label: "Removed", count: counts.removed }]
+                    : []),
+                ].map((tab) => {
+                  const active = filterMode === tab.key;
+                  return (
+                    <button
+                      key={tab.key}
+                      type="button"
+                      onClick={() => setFilterMode(tab.key)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                        active
+                          ? "bg-[#DFB76C] text-black font-semibold"
+                          : "text-slate-400 hover:text-white"
+                      }`}
+                    >
+                      {tab.label} <span className="opacity-70">({tab.count})</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <button
+                type="button"
+                onClick={openAddDishModal}
+                className="px-3.5 py-2 bg-[#DFB76C] hover:bg-[#E7C47E] text-black font-semibold text-xs rounded-xl transition-colors whitespace-nowrap cursor-pointer"
+              >
+                + Add Dish
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmDeleteCatId(null);
+                  setCategoriesModalOpen(true);
+                }}
+                className="px-3 py-2 bg-[#161922] hover:bg-[#1E222E] border border-white/10 text-slate-200 font-medium text-xs rounded-xl transition-colors whitespace-nowrap cursor-pointer"
+              >
+                Categories ({Math.max(0, activeCategories.length - 1)})
+              </button>
             </div>
           </div>
 
           {/* Category Tabs */}
           <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-0.5">
-            {CATEGORIES.map((cat) => {
+            {activeCategories.map((cat) => {
               const isSelected = selectedCategory === cat.id;
               return (
                 <button
@@ -958,7 +1202,7 @@ export default function AdminPage() {
           <span>
             {filteredItems.length} {filteredItems.length === 1 ? "item" : "items"}
             {selectedCategory !== "all" &&
-              ` in ${CATEGORIES.find((c) => c.id === selectedCategory)?.name}`}
+              ` in ${activeCategories.find((c) => c.id === selectedCategory)?.name || selectedCategory}`}
           </span>
           <a
             href="/menu"
@@ -972,7 +1216,37 @@ export default function AdminPage() {
 
         {/* Item Cards Grid */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          {filteredItems.map(({ base, merged, isModified }) => {
+          {filteredItems.map(({ base, merged, isModified, isCustom }) => {
+            if (filterMode === "removed") {
+              return (
+                <div
+                  key={base.id}
+                  className="bg-[#111319] border border-white/10 rounded-2xl p-4 flex items-center justify-between gap-4"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 text-[11px] mb-1">
+                      <span className="font-mono text-slate-400 bg-[#08090C] border border-white/10 px-2 py-0.5 rounded">
+                        {base.id}
+                      </span>
+                      <span className="uppercase tracking-wider text-slate-400">
+                        {merged.category}
+                      </span>
+                    </div>
+                    <p className="text-sm font-medium text-slate-200 truncate">
+                      {merged.name}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleRestoreDish(base.id)}
+                    className="px-3 py-1.5 bg-[#DFB76C] hover:bg-[#E7C47E] text-black font-semibold text-xs rounded-lg shrink-0 cursor-pointer transition-colors"
+                  >
+                    Restore
+                  </button>
+                </div>
+              );
+            }
+
             const currentUrl1 = merged.image || "";
             const currentUrl2 = merged.image2 || "";
             const hasUrl1 = currentUrl1.trim().length > 0;
@@ -992,23 +1266,67 @@ export default function AdminPage() {
               >
                 {/* Card Top Meta */}
                 <div className="flex items-center justify-between gap-2 text-[11px]">
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono text-slate-400 bg-[#08090C] border border-white/10 px-2 py-0.5 rounded">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="font-mono text-slate-400 bg-[#08090C] border border-white/10 px-2 py-0.5 rounded shrink-0">
                       {base.id}
                     </span>
-                    <span className="uppercase tracking-wider font-medium text-[#DFB76C]/85">
-                      {base.category}
-                    </span>
-                  </div>
-                  {isModified && (
-                    <button
-                      type="button"
-                      onClick={() => handleResetItem(base)}
-                      className="text-slate-400 hover:text-white underline underline-offset-2 cursor-pointer"
+                    <select
+                      value={merged.category}
+                      onChange={(e) => handleCategoryChange(base.id, e.target.value)}
+                      className="bg-[#08090C] border border-white/10 rounded px-2 py-0.5 text-[11px] font-medium text-[#DFB76C] focus:border-[#DFB76C] focus:outline-none cursor-pointer truncate max-w-[160px]"
+                      aria-label="Category"
                     >
-                      Reset
-                    </button>
-                  )}
+                      {activeCategories
+                        .filter((c) => c.id !== "all")
+                        .map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.name}
+                          </option>
+                        ))}
+                    </select>
+                    {isCustom && (
+                      <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-[10px] font-medium shrink-0">
+                        Added
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2.5 shrink-0">
+                    {isModified && (
+                      <button
+                        type="button"
+                        onClick={() => handleResetItem(base)}
+                        className="text-slate-400 hover:text-white underline underline-offset-2 cursor-pointer"
+                      >
+                        Reset
+                      </button>
+                    )}
+                    {confirmDeleteDishId === base.id ? (
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteDish(merged)}
+                          className="px-2 py-0.5 rounded bg-red-500/20 border border-red-500/40 text-red-300 hover:bg-red-500/30 font-medium cursor-pointer"
+                        >
+                          Confirm
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteDishId(null)}
+                          className="text-slate-400 hover:text-white cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteDishId(base.id)}
+                        className="text-slate-400 hover:text-red-400 transition-colors cursor-pointer"
+                      >
+                        Delete
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {/* Preview + Name & Price Inputs */}
@@ -1152,6 +1470,21 @@ export default function AdminPage() {
                           className="w-full px-3 py-1.5 bg-[#08090C] border border-white/10 rounded-lg text-slate-200 text-xs focus:border-[#DFB76C] focus:outline-none placeholder:text-slate-600 transition-colors"
                         />
                       </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-400 mb-1">
+                        Description (optional)
+                      </label>
+                      <input
+                        type="text"
+                        value={merged.description || ""}
+                        onChange={(e) =>
+                          handleDescriptionChange(base.id, e.target.value)
+                        }
+                        placeholder="Short dish description..."
+                        className="w-full px-3 py-1.5 bg-[#08090C] border border-white/10 rounded-lg text-slate-300 text-xs focus:border-[#DFB76C] focus:outline-none placeholder:text-slate-600 transition-colors"
+                      />
                     </div>
                   </div>
                 </div>
@@ -1616,6 +1949,319 @@ export default function AdminPage() {
               <button
                 type="button"
                 onClick={() => setAccountModalOpen(false)}
+                className="px-4 py-2 bg-[#161922] hover:bg-[#1E222E] border border-white/10 text-slate-200 text-xs font-medium rounded-lg cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Add Dish Modal */}
+      {addDishModalOpen && (
+        <div
+          onClick={() => setAddDishModalOpen(false)}
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <form
+            onSubmit={handleAddDish}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg max-h-[90vh] overflow-y-auto bg-[#111319] border border-white/15 rounded-2xl p-6 shadow-2xl space-y-4 text-xs"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-base text-white">Add New Dish</h3>
+              <button
+                type="button"
+                onClick={() => setAddDishModalOpen(false)}
+                className="text-slate-400 hover:text-white cursor-pointer"
+                aria-label="Close add dish modal"
+              >
+                <CloseIcon className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-[11px] font-medium text-slate-300 mb-1">
+                  Dish Name *
+                </label>
+                <input
+                  type="text"
+                  value={newDishName}
+                  onChange={(e) => setNewDishName(e.target.value)}
+                  placeholder="e.g. Grilled Jumbo Prawns"
+                  autoFocus
+                  className="w-full px-3 py-2 bg-[#08090C] border border-white/10 rounded-lg text-white text-xs focus:border-[#DFB76C] focus:outline-none placeholder:text-slate-600"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-300 mb-1">
+                    Category
+                  </label>
+                  <select
+                    value={newDishCategory}
+                    onChange={(e) => setNewDishCategory(e.target.value)}
+                    className="w-full px-3 py-2 bg-[#08090C] border border-white/10 rounded-lg text-white text-xs focus:border-[#DFB76C] focus:outline-none cursor-pointer"
+                  >
+                    {activeCategories
+                      .filter((c) => c.id !== "all")
+                      .map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-300 mb-1">
+                    Time Note (optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={newDishTime}
+                    onChange={(e) => setNewDishTime(e.target.value)}
+                    placeholder="e.g. 4:00 PM – Late"
+                    className="w-full px-3 py-2 bg-[#08090C] border border-white/10 rounded-lg text-white text-xs focus:border-[#DFB76C] focus:outline-none placeholder:text-slate-600"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-300 mb-1">
+                    Price (₦)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="100"
+                    value={newDishPrice}
+                    onChange={(e) => setNewDishPrice(e.target.value)}
+                    placeholder="e.g. 12500"
+                    className="w-full px-3 py-2 bg-[#08090C] border border-white/10 rounded-lg text-[#DFB76C] font-mono text-xs focus:border-[#DFB76C] focus:outline-none placeholder:text-slate-600"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-300 mb-1">
+                    Range Text (optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={newDishPriceRange}
+                    onChange={(e) => setNewDishPriceRange(e.target.value)}
+                    placeholder="e.g. ₦9,000 – ₦14,000"
+                    className="w-full px-3 py-2 bg-[#08090C] border border-white/10 rounded-lg text-white text-xs focus:border-[#DFB76C] focus:outline-none placeholder:text-slate-600"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-slate-300 mb-1">
+                  Description (optional)
+                </label>
+                <textarea
+                  rows={2}
+                  value={newDishDesc}
+                  onChange={(e) => setNewDishDesc(e.target.value)}
+                  placeholder="Short description shown on the menu card..."
+                  className="w-full px-3 py-2 bg-[#08090C] border border-white/10 rounded-lg text-white text-xs focus:border-[#DFB76C] focus:outline-none placeholder:text-slate-600"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-slate-300 mb-1">
+                  Image URL (optional)
+                </label>
+                <input
+                  type="text"
+                  value={newDishImage}
+                  onChange={(e) => setNewDishImage(e.target.value)}
+                  placeholder="https://..."
+                  className="w-full px-3 py-2 bg-[#08090C] border border-white/10 rounded-lg text-slate-200 font-mono text-xs focus:border-[#DFB76C] focus:outline-none placeholder:text-slate-600"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setAddDishModalOpen(false)}
+                className="px-4 py-2 text-slate-400 hover:text-white text-xs font-medium rounded-lg cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 bg-[#DFB76C] hover:bg-[#E7C47E] text-black text-xs font-semibold rounded-lg cursor-pointer"
+              >
+                Add Dish
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Manage Categories Modal */}
+      {categoriesModalOpen && (
+        <div
+          onClick={() => setCategoriesModalOpen(false)}
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg max-h-[90vh] overflow-y-auto bg-[#111319] border border-white/15 rounded-2xl p-6 shadow-2xl space-y-5 text-xs"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-base text-white">
+                Manage Categories
+              </h3>
+              <button
+                type="button"
+                onClick={() => setCategoriesModalOpen(false)}
+                className="text-slate-400 hover:text-white cursor-pointer"
+                aria-label="Close categories modal"
+              >
+                <CloseIcon className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Add New Category */}
+            <form
+              onSubmit={handleAddCategory}
+              className="p-4 rounded-xl bg-[#08090C] border border-white/10 space-y-3"
+            >
+              <p className="font-semibold text-white">Add Category</p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <input
+                  type="text"
+                  value={newCatName}
+                  onChange={(e) => setNewCatName(e.target.value)}
+                  placeholder="Category name *"
+                  className="px-3 py-2 bg-[#111319] border border-white/10 rounded-lg text-white text-xs focus:border-[#DFB76C] focus:outline-none placeholder:text-slate-600"
+                />
+                <input
+                  type="text"
+                  value={newCatNote}
+                  onChange={(e) => setNewCatNote(e.target.value)}
+                  placeholder="Hours / note (optional)"
+                  className="px-3 py-2 bg-[#111319] border border-white/10 rounded-lg text-white text-xs focus:border-[#DFB76C] focus:outline-none placeholder:text-slate-600"
+                />
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  className="px-3.5 py-1.5 bg-[#DFB76C] hover:bg-[#E7C47E] text-black font-semibold rounded-lg cursor-pointer transition-colors"
+                >
+                  Add Category
+                </button>
+              </div>
+            </form>
+
+            {/* Active Categories */}
+            <div className="p-4 rounded-xl bg-[#08090C] border border-white/10 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <p className="font-semibold text-white">Active Categories</p>
+                <span className="text-[11px] text-slate-500">
+                  {Math.max(0, activeCategories.length - 1)} total
+                </span>
+              </div>
+              <div className="divide-y divide-white/5 max-h-64 overflow-y-auto pr-1">
+                {activeCategories
+                  .filter((c) => c.id !== "all")
+                  .map((cat) => {
+                    const itemCount = mergedItems.filter(
+                      ({ merged }) => merged.category === cat.id
+                    ).length;
+                    const isCustom = customCategoryIds.has(cat.id);
+                    const isConfirming = confirmDeleteCatId === cat.id;
+
+                    return (
+                      <div
+                        key={cat.id}
+                        className="py-2.5 flex items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="text-slate-200 font-medium truncate">
+                              {cat.name}
+                            </span>
+                            {isCustom && (
+                              <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-[10px]">
+                                Added
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-slate-500">
+                            {itemCount} {itemCount === 1 ? "dish" : "dishes"}
+                            {cat.note ? ` · ${cat.note}` : ""}
+                          </p>
+                        </div>
+
+                        {isConfirming ? (
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteCategory(cat)}
+                              className="px-2.5 py-1 rounded bg-red-500/20 border border-red-500/40 text-red-300 hover:bg-red-500/30 text-[11px] font-medium cursor-pointer"
+                            >
+                              Confirm
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteCatId(null)}
+                              className="text-[11px] text-slate-400 hover:text-white cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteCatId(cat.id)}
+                            className="text-[11px] text-slate-400 hover:text-red-400 transition-colors shrink-0 cursor-pointer"
+                          >
+                            Delete
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+              </div>
+            </div>
+
+            {/* Removed Built-in Categories */}
+            {deletedCategories.length > 0 && (
+              <div className="p-4 rounded-xl bg-[#08090C] border border-white/10 space-y-2.5">
+                <p className="font-semibold text-white">Removed Categories</p>
+                <div className="divide-y divide-white/5">
+                  {deletedCategories.map((cat) => (
+                    <div
+                      key={cat.id}
+                      className="py-2 flex items-center justify-between gap-3"
+                    >
+                      <span className="text-slate-400">{cat.name}</span>
+                      <button
+                        type="button"
+                        onClick={() => handleRestoreCategory(cat.id)}
+                        className="text-[11px] text-[#DFB76C] hover:underline cursor-pointer"
+                      >
+                        Restore
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setCategoriesModalOpen(false)}
                 className="px-4 py-2 bg-[#161922] hover:bg-[#1E222E] border border-white/10 text-slate-200 text-xs font-medium rounded-lg cursor-pointer"
               >
                 Close

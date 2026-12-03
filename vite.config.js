@@ -2,6 +2,7 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { resolve } from 'path'
+import { pathToFileURL } from 'url'
 import fs from 'fs'
 import {
   signJwt,
@@ -11,77 +12,18 @@ import {
   verifyPassword,
   safeEqualString,
 } from './api/_jwt.js'
+import { buildMenuDataSource } from './src/utils/menuOverrides.js'
 
-function applyImagesToMenuData(filePath, updates) {
-  let content = fs.readFileSync(filePath, 'utf8')
-  let count = 0
-
-  for (const [key, value] of Object.entries(updates)) {
-    let baseId = key
-    let field = 'image'
-    let isNumericField = false
-
-    if (key.endsWith('__name')) {
-      baseId = key.replace(/__name$/, '')
-      field = 'name'
-    } else if (key.endsWith('__price')) {
-      baseId = key.replace(/__price$/, '')
-      field = 'price'
-      isNumericField = true
-    } else if (key.endsWith('__priceRange')) {
-      baseId = key.replace(/__priceRange$/, '')
-      field = 'priceRange'
-    } else if (key.endsWith('_2')) {
-      baseId = key.replace(/_2$/, '')
-      field = 'image2'
-    }
-
-    const escapedId = baseId.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&')
-    const itemBlockRegex = new RegExp(`\\{[^{}]*?id:\\s*["']${escapedId}["'][^{}]*?\\}`)
-    const match = content.match(itemBlockRegex)
-    if (!match) continue
-
-    let block = match[0]
-    let updatedBlock = block
-
-    if (isNumericField) {
-      const numericVal = value === '' || value === null || value === undefined ? 'null' : Number(value)
-      const valLiteral = numericVal === 'null' || Number.isNaN(numericVal) ? 'null' : String(numericVal)
-      const fieldRegex = new RegExp(`(price:\\s*)(?:null|\\d+(?:\\.\\d+)?)`)
-      if (fieldRegex.test(block)) {
-        updatedBlock = block.replace(fieldRegex, `$1${valLiteral}`)
-      } else {
-        updatedBlock = block.replace(/(\n\s*\})$/, `\n    price: ${valLiteral},$1`)
-      }
-    } else if (field === 'priceRange') {
-      const rangeStr = String(value || '').trim()
-      const fieldRegex = new RegExp(`(\\n?\\s*priceRange:\\s*)["'](?:[^"'\\\\]|\\\\.)*["'],?`)
-      if (rangeStr) {
-        if (fieldRegex.test(block)) {
-          updatedBlock = block.replace(fieldRegex, `$1${JSON.stringify(rangeStr)},`)
-        } else {
-          updatedBlock = block.replace(/(price:\s*(?:null|\d+(?:\.\d+)?),)/, `$1\n    priceRange: ${JSON.stringify(rangeStr)},`)
-        }
-      } else if (fieldRegex.test(block)) {
-        updatedBlock = block.replace(fieldRegex, '')
-      }
-    } else {
-      const fieldRegex = new RegExp(`(${field}:\\s*)["'](?:[^"'\\\\]|\\\\.)*["']`)
-      if (fieldRegex.test(block)) {
-        updatedBlock = block.replace(fieldRegex, `$1${JSON.stringify(value || '')}`)
-      } else {
-        updatedBlock = block.replace(/(name:\s*["'](?:[^"'\\]|\\.)*["'],)/, `$1\n    ${field}: ${JSON.stringify(value || '')},`)
-      }
-    }
-
-    if (updatedBlock !== block) {
-      content = content.replace(block, updatedBlock)
-      count++
-    }
+async function applyImagesToMenuData(filePath, updates) {
+  const fileUrl = `${pathToFileURL(filePath).href}?t=${Date.now()}_${Math.random().toString(36).slice(2)}`
+  const mod = await import(fileUrl)
+  const nextSource = buildMenuDataSource(mod.MENU_ITEMS || [], mod.CATEGORIES || [], updates)
+  const prevSource = fs.readFileSync(filePath, 'utf8')
+  if (nextSource !== prevSource) {
+    fs.writeFileSync(filePath, nextSource, 'utf8')
+    return Object.keys(updates).length
   }
-
-  fs.writeFileSync(filePath, content, 'utf8')
-  return count
+  return 0
 }
 
 function readJsonBody(req) {
@@ -355,7 +297,7 @@ function menuSavePlugin() {
               return
             }
             const filePath = resolve(__dirname, 'src/data/menuData.js')
-            const count = applyImagesToMenuData(filePath, updates)
+            const count = await applyImagesToMenuData(filePath, updates)
             res.end(JSON.stringify({ ok: true, backend: 'Local Project (menuData.js)', count, updatedAt: Date.now() }))
           } catch (err) {
             res.statusCode = 500
@@ -380,7 +322,7 @@ function menuSavePlugin() {
             }
 
             const filePath = resolve(__dirname, 'src/data/menuData.js')
-            const count = applyImagesToMenuData(filePath, images)
+            const count = await applyImagesToMenuData(filePath, images)
             res.setHeader('Content-Type', 'application/json')
             res.end(JSON.stringify({ success: true, count }))
           } catch (err) {

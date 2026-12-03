@@ -1,7 +1,7 @@
 import React, { useRef, useEffect } from "react";
 import { CATEGORIES } from "../data/menuData";
 
-export default function CategoryNav({ activeCategory, onSelectCategory }) {
+export default function CategoryNav({ activeCategory, onSelectCategory, categories = CATEGORIES }) {
   const scrollRef = useRef(null);
 
   useEffect(() => {
@@ -23,7 +23,7 @@ export default function CategoryNav({ activeCategory, onSelectCategory }) {
         ref={scrollRef}
         className="flex items-center gap-2 overflow-x-auto no-scrollbar scroll-smooth py-1"
       >
-        {CATEGORIES.map((cat) => {
+        {categories.map((cat) => {
           const isActive = activeCategory === cat.id;
 
           return (

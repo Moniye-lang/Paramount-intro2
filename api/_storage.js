@@ -68,7 +68,12 @@ export async function writeImagesToRedis(config, updates, replaceAll = false) {
   const args = [];
   for (const [k, v] of Object.entries(updates)) {
     if (typeof k === "string" && k.length > 0 && k.length < 160) {
-      const serialized = v === null || v === undefined ? "" : String(v);
+      const serialized =
+        v === null || v === undefined
+          ? ""
+          : typeof v === "object"
+          ? JSON.stringify(v)
+          : String(v);
       args.push(k, serialized);
     }
   }

@@ -5,7 +5,7 @@ import CategoryDrawer from "./CategoryDrawer";
 import CategoryNav from "./CategoryNav";
 import MenuItemCard from "./MenuItemCard";
 import { SearchIcon, CloseIcon } from "./Icons";
-import { applyOverridesToItem } from "../utils/menuOverrides";
+import { resolveMenuData } from "../utils/menuOverrides";
 
 export default function MenuPage() {
   const [searchQuery, setSearchQuery] = useState("");
@@ -91,14 +91,21 @@ export default function MenuPage() {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, []);
 
-  // Merge default menu items with live cloud overrides (or localStorage fallback)
-  const activeMenuItems = useMemo(() => {
+  // Merge default menu items and categories with live cloud overrides (or localStorage fallback)
+  const { categories: activeCategories, activeMenuItems } = useMemo(() => {
     const overrides = cloudState.configured ? cloudState.images : customImages;
-    if (!overrides || Object.keys(overrides).length === 0) {
-      return MENU_ITEMS;
-    }
-    return MENU_ITEMS.map((item) => applyOverridesToItem(item, overrides));
+    const resolved = resolveMenuData(MENU_ITEMS, CATEGORIES, overrides);
+    return {
+      categories: resolved.categories,
+      activeMenuItems: resolved.items.map(({ merged }) => merged),
+    };
   }, [cloudState, customImages]);
+
+  useEffect(() => {
+    if (activeCategory !== "all" && !activeCategories.some((c) => c.id === activeCategory)) {
+      setActiveCategory("all");
+    }
+  }, [activeCategory, activeCategories]);
 
   const searchInputRef = useRef(null);
 
@@ -185,6 +192,7 @@ export default function MenuPage() {
         isOpen={isDrawerOpen}
         onClose={() => setIsDrawerOpen(false)}
         onSelectCategory={handleSelectCategory}
+        categories={activeCategories}
       />
 
       {/* Fixed Luxury Header (#head) */}
@@ -253,6 +261,7 @@ export default function MenuPage() {
             <CategoryNav
               activeCategory={activeCategory}
               onSelectCategory={handleSelectCategory}
+              categories={activeCategories}
             />
           </div>
         </div>
@@ -327,7 +336,7 @@ export default function MenuPage() {
           /* THE SEED HORIZONTAL SWIPEABLE AISLE LAYOUT          */
           /* ==================================================== */
           <div className="space-y-12 sm:space-y-16">
-            {CATEGORIES.filter((c) => c.id !== "all").map((cat) => {
+            {activeCategories.filter((c) => c.id !== "all").map((cat) => {
               // If user selected a specific category from pills, only show that category
               if (activeCategory !== "all" && activeCategory !== cat.id) {
                 return null;

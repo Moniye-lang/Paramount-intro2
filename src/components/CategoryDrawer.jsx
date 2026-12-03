@@ -1,7 +1,12 @@
 import React, { useEffect } from "react";
 import { CATEGORIES } from "../data/menuData";
 
-export default function CategoryDrawer({ isOpen, onClose, onSelectCategory }) {
+export default function CategoryDrawer({
+  isOpen,
+  onClose,
+  onSelectCategory,
+  categories = CATEGORIES,
+}) {
   // Prevent body scroll when drawer is open
   useEffect(() => {
     if (isOpen) {
@@ -56,7 +61,7 @@ export default function CategoryDrawer({ isOpen, onClose, onSelectCategory }) {
 
         {/* Categories List */}
         <div className="flex-1 overflow-y-auto px-4 py-4 space-y-1 no-scrollbar">
-          {CATEGORIES.map((cat) => (
+          {categories.map((cat) => (
             <button
               key={cat.id}
               onClick={() => {
