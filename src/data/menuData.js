@@ -3,6 +3,7 @@
 
 export const CATEGORIES = [
   { id: "all", name: "Full Menu" },
+  { id: "special", name: "Paramount Special" },
   { id: "breakfast", name: "Breakfast", note: "7:00 AM – 11:00 AM" },
   { id: "starters", name: "Starters & Small Chops" },
   { id: "nigerian", name: "Conventional / Nigerian Dishes" },
@@ -1739,5 +1740,63 @@ export const MENU_ITEMS = [
     price: 5000,
     time: "4:00 PM – Late",
     description: "Spiced Nigerian skewered suya.",
+  },
+
+  // ==========================================
+  // PARAMOUNT SPECIAL
+  // ==========================================
+  {
+    id: "ps-1",
+    category: "special",
+    name: "Suya",
+    image: "",
+    image2: "",
+    price: null,
+    description: "Spiced Nigerian skewered suya.",
+  },
+  {
+    id: "ps-2",
+    category: "special",
+    name: "Grilled Fish",
+    image: "",
+    image2: "",
+    price: null,
+    description: "Charcoal-grilled fresh fish.",
+  },
+  {
+    id: "ps-3",
+    category: "special",
+    name: "Asun",
+    image: "",
+    image2: "",
+    price: null,
+    description: "Spicy roasted goat meat.",
+  },
+  {
+    id: "ps-4",
+    category: "special",
+    name: "Chicken BBQ",
+    image: "",
+    image2: "",
+    price: null,
+    description: "Smoky barbecued chicken.",
+  },
+  {
+    id: "ps-5",
+    category: "special",
+    name: "Fish BBQ",
+    image: "",
+    image2: "",
+    price: null,
+    description: "Smoky barbecued fish.",
+  },
+  {
+    id: "ps-6",
+    category: "special",
+    name: "Shawarma",
+    image: "",
+    image2: "",
+    price: null,
+    description: "Freshly grilled shawarma wrap.",
   },
 ];
