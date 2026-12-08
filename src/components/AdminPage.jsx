@@ -23,6 +23,18 @@ const DRINK_CATEGORY_IDS = new Set([
   "mixers",
   "garnish",
   "syrups",
+  "energy-drinks",
+  "wines-sparkling",
+  "other-drinks",
+  "gin",
+  "rum",
+  "vodka",
+  "whiskey",
+  "cognac-brandy",
+  "tequila",
+  "mocktails",
+  "cocktails",
+  "shots",
 ]);
 
 function getCategoryGroup(categoryId, customCategories = []) {

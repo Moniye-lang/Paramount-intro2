@@ -20,6 +20,18 @@ export const CATEGORIES = [
   { id: "mixers", name: "Mixers" },
   { id: "garnish", name: "Garnish" },
   { id: "syrups", name: "Syrups" },
+  { id: "energy-drinks", name: "Energy Drinks" },
+  { id: "wines-sparkling", name: "Wines & Sparkling" },
+  { id: "other-drinks", name: "Others" },
+  { id: "gin", name: "Gin" },
+  { id: "rum", name: "Rum" },
+  { id: "vodka", name: "Vodka" },
+  { id: "whiskey", name: "Whiskey" },
+  { id: "cognac-brandy", name: "Cognac / Brandy" },
+  { id: "tequila", name: "Tequila" },
+  { id: "mocktails", name: "Mocktails" },
+  { id: "cocktails", name: "Cocktails" },
+  { id: "shots", name: "Shots" },
 ];
 
 export const MENU_ITEMS = [
