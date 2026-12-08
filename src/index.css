@@ -29,6 +29,15 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+/* Prevent iOS/mobile auto-zoom when focusing inputs, selects, or textareas */
+@media (max-width: 768px) {
+  input,
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+}
+
 .font-serif {
   font-family: var(--font-serif);
 }
