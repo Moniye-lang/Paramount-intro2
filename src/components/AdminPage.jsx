@@ -14,6 +14,24 @@ const STORAGE_KEY = "paramount_menu_images";
 const TOKEN_KEY = "paramount_admin_jwt";
 const USER_KEY = "paramount_admin_user";
 
+const DRINK_CATEGORY_IDS = new Set([
+  "beers",
+  "beverages",
+  "smoothies",
+  "milkshakes",
+  "liqueurs",
+  "mixers",
+  "garnish",
+  "syrups",
+]);
+
+function getCategoryGroup(categoryId, customCategories = []) {
+  if (DRINK_CATEGORY_IDS.has(categoryId)) return "drinks";
+  const custom = customCategories.find((c) => c.id === categoryId);
+  if (custom?.group === "drinks") return "drinks";
+  return "dishes";
+}
+
 export default function AdminPage() {
   const [authToken, setAuthToken] = useState(() => {
     try {
@@ -67,6 +85,7 @@ export default function AdminPage() {
   const [imageStatus, setImageStatus] = useState({});
   const [expandedDual, setExpandedDual] = useState({});
   const [searchQuery, setSearchQuery] = useState("");
+  const [mainGroup, setMainGroup] = useState("all"); // "all" | "dishes" | "drinks"
   const [selectedCategory, setSelectedCategory] = useState("all");
   const [filterMode, setFilterMode] = useState("all"); // "all" | "missing" | "has_image" | "dual"
 
@@ -91,6 +110,7 @@ export default function AdminPage() {
   const [categoriesModalOpen, setCategoriesModalOpen] = useState(false);
   const [newCatName, setNewCatName] = useState("");
   const [newCatNote, setNewCatNote] = useState("");
+  const [newCatGroup, setNewCatGroup] = useState("dishes");
   const [confirmDeleteCatId, setConfirmDeleteCatId] = useState(null);
 
   const [cloudStatus, setCloudStatus] = useState("checking"); // "checking" | "ready" | "unconfigured" | "saving" | "synced" | "error"
@@ -631,7 +651,12 @@ export default function AdminPage() {
     ]);
     const id = slugifyCategoryId(name, allKnownIds);
     const note = newCatNote.trim();
-    const newCat = { id, name, ...(note ? { note } : {}) };
+    const newCat = {
+      id,
+      name,
+      group: newCatGroup,
+      ...(note ? { note } : {}),
+    };
 
     const nextCustomCats = [
       ...parseJsonArray(overrides.__custom_categories),
@@ -801,6 +826,11 @@ export default function AdminPage() {
     }
   };
 
+  const customCategoriesList = useMemo(
+    () => parseJsonArray(overrides.__custom_categories),
+    [overrides.__custom_categories]
+  );
+
   // Merge all items cleanly for display and counting
   const mergedItems = useMemo(() => {
     return resolvedItems.map(({ base, merged }) => {
@@ -814,32 +844,59 @@ export default function AdminPage() {
           (merged.priceRange || "") !== (base.priceRange || "") ||
           (merged.image || "") !== (base.image || "") ||
           (merged.image2 || "") !== (base.image2 || ""));
-      return { base, merged, isModified, isCustom };
+      const group = getCategoryGroup(merged.category, customCategoriesList);
+      return { base, merged, isModified, isCustom, group };
     });
-  }, [resolvedItems, customItemIds]);
+  }, [resolvedItems, customItemIds, customCategoriesList]);
 
   const counts = useMemo(() => {
     let withImage = 0;
     let dual = 0;
-    mergedItems.forEach(({ merged }) => {
+    let dishes = 0;
+    let drinks = 0;
+    mergedItems.forEach(({ merged, group }) => {
       const has1 = Boolean(merged.image?.trim());
       const has2 = Boolean(merged.image2?.trim());
       if (has1 || has2) withImage++;
       if (has1 && has2) dual++;
+      if (group === "drinks") drinks++;
+      else dishes++;
     });
     return {
       total: mergedItems.length,
       withImage,
       missing: mergedItems.length - withImage,
       dual,
+      dishes,
+      drinks,
       removed: deletedItems.length,
     };
   }, [mergedItems, deletedItems.length]);
 
+  const visibleSubCategories = useMemo(() => {
+    if (mainGroup === "all") return activeCategories;
+    return activeCategories.filter(
+      (c) => c.id === "all" || getCategoryGroup(c.id, customCategoriesList) === mainGroup
+    );
+  }, [activeCategories, mainGroup, customCategoriesList]);
+
+  useEffect(() => {
+    if (
+      selectedCategory !== "all" &&
+      !visibleSubCategories.some((c) => c.id === selectedCategory)
+    ) {
+      setSelectedCategory("all");
+    }
+  }, [selectedCategory, visibleSubCategories]);
+
   const filteredItems = useMemo(() => {
     const q = searchQuery.toLowerCase().trim();
     const source = filterMode === "removed" ? deletedItems : mergedItems;
-    return source.filter(({ base, merged }) => {
+    return source.filter(({ base, merged, group }) => {
+      const itemGroup = group || getCategoryGroup(merged.category, customCategoriesList);
+      if (mainGroup !== "all" && itemGroup !== mainGroup) {
+        return false;
+      }
       if (selectedCategory !== "all" && merged.category !== selectedCategory) {
         return false;
       }
@@ -861,7 +918,7 @@ export default function AdminPage() {
       }
       return true;
     });
-  }, [mergedItems, deletedItems, selectedCategory, filterMode, searchQuery]);
+  }, [mergedItems, deletedItems, mainGroup, selectedCategory, filterMode, searchQuery, customCategoriesList]);
 
   // Lock screen
   if (!isAuthenticated) {
@@ -1175,9 +1232,34 @@ export default function AdminPage() {
             </div>
           </div>
 
+          {/* Main Group Switcher (Dishes / Drinks) */}
+          <div className="flex items-center gap-2 pt-0.5">
+            {[
+              { key: "all", label: "All", count: counts.total },
+              { key: "dishes", label: "Dishes", count: counts.dishes },
+              { key: "drinks", label: "Drinks", count: counts.drinks },
+            ].map((grp) => {
+              const active = mainGroup === grp.key;
+              return (
+                <button
+                  key={grp.key}
+                  type="button"
+                  onClick={() => setMainGroup(grp.key)}
+                  className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-colors border cursor-pointer ${
+                    active
+                      ? "bg-[#DFB76C] border-[#DFB76C] text-black"
+                      : "bg-[#08090C] border-white/10 text-slate-300 hover:text-white hover:border-white/20"
+                  }`}
+                >
+                  {grp.label} <span className="opacity-75">({grp.count})</span>
+                </button>
+              );
+            })}
+          </div>
+
           {/* Category Tabs */}
           <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-0.5">
-            {activeCategories.map((cat) => {
+            {visibleSubCategories.map((cat) => {
               const isSelected = selectedCategory === cat.id;
               return (
                 <button
@@ -2136,7 +2218,7 @@ export default function AdminPage() {
               className="p-4 rounded-xl bg-[#08090C] border border-white/10 space-y-3"
             >
               <p className="font-semibold text-white">Add Category</p>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 <input
                   type="text"
                   value={newCatName}
@@ -2144,6 +2226,15 @@ export default function AdminPage() {
                   placeholder="Category name *"
                   className="px-3 py-2 bg-[#111319] border border-white/10 rounded-lg text-white text-xs focus:border-[#DFB76C] focus:outline-none placeholder:text-slate-600"
                 />
+                <select
+                  value={newCatGroup}
+                  onChange={(e) => setNewCatGroup(e.target.value)}
+                  className="px-3 py-2 bg-[#111319] border border-white/10 rounded-lg text-white text-xs focus:border-[#DFB76C] focus:outline-none cursor-pointer"
+                  aria-label="Category Group"
+                >
+                  <option value="dishes">Dishes</option>
+                  <option value="drinks">Drinks</option>
+                </select>
                 <input
                   type="text"
                   value={newCatNote}
