@@ -257,36 +257,65 @@ export default function AdminPage() {
       if (!authToken) return;
       setCloudStatus("saving");
       try {
-        const res = await fetch("/api/images", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${authToken}`,
-          },
-          body: JSON.stringify(replaceAll ? { images: updates } : { updates }),
-        });
+        const entries = Object.entries(updates || {});
+        const MAX_CHUNK_BYTES = 1_500_000;
+        const chunks = [];
+        let currentChunk = {};
+        let currentBytes = 2;
 
-        if (res.status === 401) {
-          setCloudStatus("error");
-          clearSession("Session expired. Please sign in again.");
-          return;
+        for (const [k, v] of entries) {
+          const entryJson = JSON.stringify({ [k]: v });
+          if (entryJson.length > 3_500_000) {
+            showToast(`Skipped "${k}": image data is too large. Use an image URL instead.`, "error");
+            continue;
+          }
+          if (currentBytes + entryJson.length > MAX_CHUNK_BYTES && Object.keys(currentChunk).length > 0) {
+            chunks.push(currentChunk);
+            currentChunk = {};
+            currentBytes = 2;
+          }
+          currentChunk[k] = v;
+          currentBytes += entryJson.length;
+        }
+        if (Object.keys(currentChunk).length > 0 || chunks.length === 0) {
+          chunks.push(currentChunk);
         }
 
-        const data = await res.json().catch(() => ({}));
-        if (res.status === 503 || data.configured === false) {
-          cloudConfiguredRef.current = false;
-          setCloudStatus("unconfigured");
-          if (notifySuccess) setSetupModalOpen(true);
-          return;
-        }
-        if (!res.ok) {
-          setCloudStatus("error");
-          showToast(data.error || "Failed to save changes online.", "error");
-          return;
+        let lastData = {};
+        for (let i = 0; i < chunks.length; i++) {
+          const useReplace = replaceAll && i === 0 && chunks.length === 1;
+          const res = await fetch("/api/images", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${authToken}`,
+            },
+            body: JSON.stringify(useReplace ? { images: chunks[i] } : { updates: chunks[i] }),
+          });
+
+          if (res.status === 401) {
+            setCloudStatus("error");
+            clearSession("Session expired. Please sign in again.");
+            return;
+          }
+
+          const data = await res.json().catch(() => ({}));
+          if (res.status === 503 || data.configured === false) {
+            cloudConfiguredRef.current = false;
+            setCloudStatus("unconfigured");
+            if (notifySuccess) setSetupModalOpen(true);
+            return;
+          }
+          if (!res.ok) {
+            setCloudStatus("error");
+            showToast(data.error || `Failed to save changes online (${res.status}).`, "error");
+            return;
+          }
+          lastData = data;
         }
 
         cloudConfiguredRef.current = true;
-        if (data.backend) setCloudBackend(data.backend);
+        if (lastData.backend) setCloudBackend(lastData.backend);
         setCloudStatus("synced");
         window.dispatchEvent(new Event("paramount_images_updated"));
         if (notifySuccess) {
