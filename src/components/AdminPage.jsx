@@ -214,8 +214,7 @@ export default function AdminPage() {
       try {
         const res = await fetch("/api/images", { cache: "no-store" });
         if (!res.ok) {
-          cloudConfiguredRef.current = false;
-          if (!cancelled) setCloudStatus("unconfigured");
+          if (!cancelled) setCloudStatus("error");
           return;
         }
         const data = await res.json();
@@ -239,8 +238,7 @@ export default function AdminPage() {
           setCloudStatus("unconfigured");
         }
       } catch {
-        cloudConfiguredRef.current = false;
-        if (!cancelled) setCloudStatus("unconfigured");
+        if (!cancelled) setCloudStatus("error");
       }
     };
 
