@@ -738,7 +738,7 @@ export default function AdminPage() {
       const img = new Image();
       img.onload = () => {
         const canvas = document.createElement("canvas");
-        const maxDim = 800;
+        const maxDim = 640;
         let { width, height } = img;
         if (width > maxDim || height > maxDim) {
           if (width > height) {
@@ -752,7 +752,7 @@ export default function AdminPage() {
         canvas.width = width;
         canvas.height = height;
         canvas.getContext("2d").drawImage(img, 0, 0, width, height);
-        const dataUrl = canvas.toDataURL("image/jpeg", 0.85);
+        const dataUrl = canvas.toDataURL("image/jpeg", 0.75);
         handleImageChange(key, dataUrl, true);
         showToast("Image uploaded.", "success");
       };
@@ -775,20 +775,27 @@ export default function AdminPage() {
   };
 
   const handleSaveAll = () => {
+    let localSaved = true;
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(overrides));
-      window.dispatchEvent(new Event("paramount_images_updated"));
-      if (cloudConfiguredRef.current !== false) {
-        pushUpdatesToCloud(overrides, {
-          replaceAll: true,
-          notifySuccess: true,
-          forceAttempt: true,
-        });
-      } else {
-        showToast("Saved locally. Connect Live Sync to publish to other devices.", "info");
-      }
     } catch {
-      showToast("Failed to save changes.", "error");
+      localSaved = false;
+    }
+
+    try {
+      window.dispatchEvent(new Event("paramount_images_updated"));
+    } catch {}
+
+    if (cloudConfiguredRef.current !== false) {
+      pushUpdatesToCloud(overrides, {
+        replaceAll: true,
+        notifySuccess: true,
+        forceAttempt: true,
+      });
+    } else if (localSaved) {
+      showToast("Saved locally. Connect Live Sync to publish to other devices.", "info");
+    } else {
+      showToast("Browser storage is full. Use image URLs or connect Live Sync.", "error");
     }
   };
 
