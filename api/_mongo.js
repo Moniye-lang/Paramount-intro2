@@ -1,6 +1,6 @@
 // MongoDB connection + storage helpers for menu overrides and admin accounts.
-// Supports primary MONGODB_URI with automatic failover to MONGODB_URI_BACKUP.
-// Connection is cached on globalThis so warm serverless invocations reuse it.
+// - Reads try primary MONGODB_URI first and fall back to MONGODB_URI_BACKUP on failure.
+// - Writes mirror to BOTH primary and backup (when MONGODB_URI_BACKUP is set) so the backup stays in sync.
 
 import { MongoClient } from "mongodb";
 
@@ -10,44 +10,61 @@ const ADMINS_COLLECTION = "admin_users";
 export function getMongoConfig() {
   const primary = (process.env.MONGODB_URI || process.env.MONGO_URI || "").trim();
   const backup = (process.env.MONGODB_URI_BACKUP || "").trim();
-  const uris = [primary, backup].filter(Boolean);
+  const uris = [...new Set([primary, backup].filter(Boolean))];
   if (uris.length === 0) return null;
   const dbName = (process.env.MONGODB_DB || "paramount").trim();
   return { uri: uris[0], backupUri: uris[1] || "", uris, dbName };
 }
 
 async function connectUri(uri) {
-  const cache = (globalThis.__paramountMongo ||= {});
-  if (cache.clientPromise && cache.uri === uri) {
-    return cache.clientPromise;
+  // Support legacy single-client injection used in tests
+  const legacy = globalThis.__paramountMongo;
+  if (legacy?.clientPromise && legacy.uri === uri) {
+    return legacy.clientPromise;
+  }
+
+  const cache = (globalThis.__paramountMongoClients ||= new Map());
+  if (cache.has(uri)) {
+    return cache.get(uri);
   }
   const client = new MongoClient(uri, {
     maxPoolSize: 5,
     serverSelectionTimeoutMS: 8000,
   });
-  cache.uri = uri;
-  cache.clientPromise = client.connect().catch((err) => {
-    if (cache.uri === uri) {
-      cache.clientPromise = null;
-      cache.uri = null;
-    }
+  const promise = client.connect().catch((err) => {
+    if (cache.get(uri) === promise) cache.delete(uri);
     throw err;
   });
-  return cache.clientPromise;
+  cache.set(uri, promise);
+  return promise;
 }
 
-async function getDb(config) {
+async function runOnFirstHealthyDb(config, fn) {
   const uris = config.uris?.length ? config.uris : [config.uri];
   let lastErr;
   for (const uri of uris) {
     try {
       const client = await connectUri(uri);
-      return client.db(config.dbName);
+      return await fn(client.db(config.dbName));
     } catch (err) {
       lastErr = err;
     }
   }
   throw lastErr;
+}
+
+async function runWriteOnAllDbs(config, fn) {
+  const uris = config.uris?.length ? config.uris : [config.uri];
+  const results = await Promise.allSettled(
+    uris.map(async (uri) => {
+      const client = await connectUri(uri);
+      return fn(client.db(config.dbName));
+    })
+  );
+  const succeeded = results.some((r) => r.status === "fulfilled");
+  if (!succeeded) {
+    throw results[0]?.reason || new Error("Failed to write to MongoDB.");
+  }
 }
 
 function serializeValue(v) {
@@ -60,20 +77,18 @@ function serializeValue(v) {
 // Menu Overrides (one document per key)
 // ==========================================
 export async function readImagesFromMongo(config) {
-  const db = await getDb(config);
-  const docs = await db.collection(MENU_COLLECTION).find({}).toArray();
-  const map = {};
-  for (const doc of docs) {
-    map[doc._id] = doc.value;
-  }
-  return map;
+  return runOnFirstHealthyDb(config, async (db) => {
+    const docs = await db.collection(MENU_COLLECTION).find({}).toArray();
+    const map = {};
+    for (const doc of docs) {
+      map[doc._id] = doc.value;
+    }
+    return map;
+  });
 }
 
 export async function writeImagesToMongo(config, updates, replaceAll = false) {
-  const db = await getDb(config);
-  const col = db.collection(MENU_COLLECTION);
   const now = new Date();
-
   const ops = [];
   for (const [k, v] of Object.entries(updates || {})) {
     if (typeof k !== "string" || !k || k.length >= 160) continue;
@@ -86,44 +101,51 @@ export async function writeImagesToMongo(config, updates, replaceAll = false) {
     });
   }
 
-  if (replaceAll) {
-    const keepKeys = ops.map((op) => op.updateOne.filter._id);
-    await col.deleteMany({ _id: { $nin: keepKeys } });
-  }
-  if (ops.length > 0) {
-    await col.bulkWrite(ops, { ordered: false });
-  }
+  await runWriteOnAllDbs(config, async (db) => {
+    const col = db.collection(MENU_COLLECTION);
+    if (replaceAll) {
+      const keepKeys = ops.map((op) => op.updateOne.filter._id);
+      await col.deleteMany({ _id: { $nin: keepKeys } });
+    }
+    if (ops.length > 0) {
+      await col.bulkWrite(ops, { ordered: false });
+    }
+  });
 }
 
 // ==========================================
 // Admin Accounts (private, never exposed publicly)
 // ==========================================
 export async function readAdminsFromMongo(config) {
-  const db = await getDb(config);
-  const docs = await db.collection(ADMINS_COLLECTION).find({}).toArray();
-  const admins = {};
-  for (const doc of docs) {
-    if (!doc.passwordHash) continue;
-    admins[doc._id] = {
-      username: doc.username || doc._id,
-      passwordHash: doc.passwordHash,
-      role: doc.role || "admin",
-      createdAt: doc.createdAt || null,
-      createdBy: doc.createdBy || null,
-    };
-  }
-  return admins;
+  return runOnFirstHealthyDb(config, async (db) => {
+    const docs = await db.collection(ADMINS_COLLECTION).find({}).toArray();
+    const admins = {};
+    for (const doc of docs) {
+      if (!doc.passwordHash) continue;
+      admins[doc._id] = {
+        username: doc.username || doc._id,
+        passwordHash: doc.passwordHash,
+        role: doc.role || "admin",
+        createdAt: doc.createdAt || null,
+        createdBy: doc.createdBy || null,
+      };
+    }
+    return admins;
+  });
 }
 
 export async function saveAdminToMongo(config, username, record) {
-  const db = await getDb(config);
   const normalized = username.toLowerCase();
-  await db
-    .collection(ADMINS_COLLECTION)
-    .replaceOne({ _id: normalized }, { _id: normalized, ...record }, { upsert: true });
+  await runWriteOnAllDbs(config, async (db) => {
+    await db
+      .collection(ADMINS_COLLECTION)
+      .replaceOne({ _id: normalized }, { _id: normalized, ...record }, { upsert: true });
+  });
 }
 
 export async function deleteAdminFromMongo(config, username) {
-  const db = await getDb(config);
-  await db.collection(ADMINS_COLLECTION).deleteOne({ _id: username.toLowerCase() });
+  const normalized = username.toLowerCase();
+  await runWriteOnAllDbs(config, async (db) => {
+    await db.collection(ADMINS_COLLECTION).deleteOne({ _id: normalized });
+  });
 }
