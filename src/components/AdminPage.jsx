@@ -1862,20 +1862,13 @@ export default function AdminPage() {
               </button>
             </div>
             <p className="text-slate-300 leading-relaxed">
-              Connect a storage store in Vercel once so edits to dish names, prices, and images publish to all devices immediately:
+              Connect your MongoDB database in Vercel once so edits to dish names, prices, and images publish to all devices immediately:
             </p>
             <div className="p-3.5 rounded-xl bg-[#08090C] border border-white/10 space-y-1.5">
-              <p className="font-semibold text-[#DFB76C]">Option A: MongoDB (recommended)</p>
+              <p className="font-semibold text-[#DFB76C]">Connect MongoDB</p>
               <ol className="list-decimal list-inside text-slate-300 space-y-1">
-                <li>In Vercel &rarr; Settings &rarr; Environment Variables, add <code className="text-white">MONGODB_URI</code> with your connection string.</li>
+                <li>In Vercel &rarr; Settings &rarr; Environment Variables, add <code className="text-white">MONGODB_URI</code> with your connection string (and optionally <code className="text-white">MONGODB_DB</code>, default <code className="text-white">paramount</code>).</li>
                 <li>In MongoDB Atlas &rarr; Network Access, allow <code className="text-white">0.0.0.0/0</code>, then redeploy.</li>
-              </ol>
-            </div>
-            <div className="p-3.5 rounded-xl bg-[#08090C] border border-white/10 space-y-1.5">
-              <p className="font-semibold text-[#DFB76C]">Option B: GitHub Token</p>
-              <ol className="list-decimal list-inside text-slate-300 space-y-1">
-                <li>Create a GitHub token with Contents Read &amp; Write on Moniye-lang/Paramount-intro2.</li>
-                <li>Add it as <code className="text-white">GITHUB_TOKEN</code> in Vercel Environment Variables and redeploy.</li>
               </ol>
             </div>
             <div className="flex justify-end">
@@ -2063,7 +2056,7 @@ export default function AdminPage() {
                   Storage Required for In-App Admin Accounts
                 </p>
                 <p>
-                  To create and manage multiple admin accounts directly in the browser, connect Upstash Redis in Vercel Storage (so password hashes stay private outside your git repository).
+                  To create and manage multiple admin accounts directly in the browser, add <code className="text-white">MONGODB_URI</code> in Vercel Environment Variables and redeploy.
                 </p>
                 <p className="text-slate-400">
                   Alternatively, set <code className="text-white">ADMIN_USERNAME</code>,{" "}
