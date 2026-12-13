@@ -31,9 +31,11 @@ export default function MenuPage() {
   useEffect(() => {
     let cancelled = false;
 
-    const fetchCloudImages = async () => {
+    const fetchCloudImages = async (fresh = false) => {
       try {
-        const res = await fetch("/api/images", { cache: "no-store" });
+        const res = await fetch(fresh ? "/api/images?fresh=1" : "/api/images", {
+          cache: fresh ? "no-store" : "default",
+        });
         if (!res.ok) return;
         const data = await res.json();
         if (!cancelled && data && typeof data.images === "object") {
@@ -52,7 +54,7 @@ export default function MenuPage() {
           setCustomImages(JSON.parse(saved));
         }
       } catch {}
-      fetchCloudImages();
+      fetchCloudImages(true);
     };
 
     const handleVisibilityOrFocus = () => {
@@ -66,7 +68,7 @@ export default function MenuPage() {
       if (document.visibilityState === "visible") {
         fetchCloudImages();
       }
-    }, 30000);
+    }, 60000);
 
     window.addEventListener("storage", handleLocalSync);
     window.addEventListener("paramount_images_updated", handleLocalSync);

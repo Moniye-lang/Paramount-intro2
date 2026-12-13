@@ -1,49 +1,43 @@
-// Vercel Serverless API for instant live menu overrides across all devices.
-// Uses Bearer JWT authentication on POST and serves public read-only overrides on GET.
+// Vercel Serverless API for live menu overrides across all devices.
+// GET is public and CDN-cached (cuts Vercel Fast Origin Transfer).
+// POST requires a Bearer JWT.
 
 import { verifyJwt, getBearerToken, parseJsonBody } from "./_jwt.js";
-import {
-  getRedisConfig,
-  getGithubConfig,
-  readImagesFromRedis,
-  writeImagesToRedis,
-  fetchGithubFile,
-  writeImagesToGithub,
-} from "./_storage.js";
+import { getMenuStore } from "./_storage.js";
 
 export default async function handler(req, res) {
-  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
-  res.setHeader("Pragma", "no-cache");
-  res.setHeader("Expires", "0");
-
-  const redisConfig = getRedisConfig();
-  const githubConfig = getGithubConfig();
+  const store = getMenuStore();
 
   if (req.method === "GET") {
-    try {
-      if (redisConfig) {
-        const images = await readImagesFromRedis(redisConfig);
-        return res.status(200).json({ configured: true, backend: "Vercel KV / Upstash Redis", images });
-      }
-      if (githubConfig) {
-        const { images } = await fetchGithubFile(githubConfig);
-        return res.status(200).json({ configured: true, backend: "GitHub Repo Live Sync", images });
-      }
+    const wantsFresh = String(req.query?.fresh || "") === "1" ||
+      /[?&]fresh=1\b/.test(req.url || "");
+
+    if (wantsFresh) {
+      res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+    } else {
+      // Served from Vercel's CDN for 60s, then refreshed in the background.
+      res.setHeader("Cache-Control", "public, max-age=0, s-maxage=60, stale-while-revalidate=600");
+    }
+
+    if (!store) {
       return res.status(200).json({ configured: false, backend: null, images: {} });
+    }
+    try {
+      const images = await store.read();
+      return res.status(200).json({ configured: true, backend: store.backend, images });
     } catch (err) {
-      return res.status(500).json({
-        configured: Boolean(redisConfig || githubConfig),
-        error: err.message,
-        images: {},
-      });
+      res.setHeader("Cache-Control", "no-store");
+      return res.status(500).json({ configured: true, error: err.message, images: {} });
     }
   }
 
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+
   if (req.method === "POST") {
-    if (!redisConfig && !githubConfig) {
+    if (!store) {
       return res.status(503).json({
         configured: false,
-        error: "Cloud storage is not configured on Vercel yet.",
+        error: "No database is configured. Add MONGODB_URI in Vercel Environment Variables.",
       });
     }
 
@@ -61,15 +55,8 @@ export default async function handler(req, res) {
         return res.status(400).json({ error: "Missing updates or images object." });
       }
 
-      if (redisConfig) {
-        await writeImagesToRedis(redisConfig, updates, isReplace);
-        return res.status(200).json({ ok: true, backend: "Vercel KV / Upstash Redis", updatedAt: Date.now() });
-      }
-
-      if (githubConfig) {
-        await writeImagesToGithub(githubConfig, updates, isReplace);
-        return res.status(200).json({ ok: true, backend: "GitHub Repo Live Sync", updatedAt: Date.now() });
-      }
+      await store.write(updates, isReplace);
+      return res.status(200).json({ ok: true, backend: store.backend, updatedAt: Date.now() });
     } catch (err) {
       return res.status(500).json({ error: err.message || "Failed to save changes online." });
     }

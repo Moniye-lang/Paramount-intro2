@@ -212,7 +212,7 @@ export default function AdminPage() {
       } catch {}
 
       try {
-        const res = await fetch("/api/images", { cache: "no-store" });
+        const res = await fetch("/api/images?fresh=1", { cache: "no-store" });
         if (!res.ok) {
           if (!cancelled) setCloudStatus("error");
           return;
@@ -1865,10 +1865,10 @@ export default function AdminPage() {
               Connect a storage store in Vercel once so edits to dish names, prices, and images publish to all devices immediately:
             </p>
             <div className="p-3.5 rounded-xl bg-[#08090C] border border-white/10 space-y-1.5">
-              <p className="font-semibold text-[#DFB76C]">Option A: Vercel Upstash Redis</p>
+              <p className="font-semibold text-[#DFB76C]">Option A: MongoDB (recommended)</p>
               <ol className="list-decimal list-inside text-slate-300 space-y-1">
-                <li>Open your project in Vercel Dashboard &rarr; Storage.</li>
-                <li>Create and connect an Upstash Redis database, then redeploy once.</li>
+                <li>In Vercel &rarr; Settings &rarr; Environment Variables, add <code className="text-white">MONGODB_URI</code> with your connection string.</li>
+                <li>In MongoDB Atlas &rarr; Network Access, allow <code className="text-white">0.0.0.0/0</code>, then redeploy.</li>
               </ol>
             </div>
             <div className="p-3.5 rounded-xl bg-[#08090C] border border-white/10 space-y-1.5">

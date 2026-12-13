@@ -1,3 +1,12 @@
+import {
+  getMongoConfig,
+  readImagesFromMongo,
+  writeImagesToMongo,
+  readAdminsFromMongo,
+  saveAdminToMongo,
+  deleteAdminFromMongo,
+} from "./_mongo.js";
+
 const IMAGES_REDIS_KEY = "paramount:menu_images";
 const ADMINS_REDIS_KEY = "paramount:admin_users";
 const DEFAULT_REPO = "Moniye-lang/Paramount-intro2";
@@ -192,4 +201,57 @@ export async function saveAdminToRedis(config, username, record) {
 export async function deleteAdminFromRedis(config, username) {
   const normalized = username.toLowerCase();
   await redisPipeline(config, [["HDEL", ADMINS_REDIS_KEY, normalized]]);
+}
+
+// ==========================================
+// Unified stores (MongoDB preferred, then Redis, then GitHub)
+// ==========================================
+export function getMenuStore() {
+  const mongo = getMongoConfig();
+  if (mongo) {
+    return {
+      backend: "MongoDB",
+      read: () => readImagesFromMongo(mongo),
+      write: (updates, replaceAll) => writeImagesToMongo(mongo, updates, replaceAll),
+    };
+  }
+  const redis = getRedisConfig();
+  if (redis) {
+    return {
+      backend: "Vercel KV / Upstash Redis",
+      read: () => readImagesFromRedis(redis),
+      write: (updates, replaceAll) => writeImagesToRedis(redis, updates, replaceAll),
+    };
+  }
+  const github = getGithubConfig();
+  if (github) {
+    return {
+      backend: "GitHub Repo Live Sync",
+      read: async () => (await fetchGithubFile(github)).images,
+      write: (updates, replaceAll) => writeImagesToGithub(github, updates, replaceAll),
+    };
+  }
+  return null;
+}
+
+export function getAdminStore() {
+  const mongo = getMongoConfig();
+  if (mongo) {
+    return {
+      backend: "MongoDB",
+      read: () => readAdminsFromMongo(mongo),
+      save: (username, record) => saveAdminToMongo(mongo, username, record),
+      remove: (username) => deleteAdminFromMongo(mongo, username),
+    };
+  }
+  const redis = getRedisConfig();
+  if (redis) {
+    return {
+      backend: "Vercel KV / Upstash Redis",
+      read: () => readAdminsFromRedis(redis),
+      save: (username, record) => saveAdminToRedis(redis, username, record),
+      remove: (username) => deleteAdminFromRedis(redis, username),
+    };
+  }
+  return null;
 }

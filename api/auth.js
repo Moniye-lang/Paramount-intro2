@@ -8,12 +8,7 @@ import {
   parseJsonBody,
   isJwtSecretConfigured,
 } from "./_jwt.js";
-import {
-  getRedisConfig,
-  readAdminsFromRedis,
-  saveAdminToRedis,
-  deleteAdminFromRedis,
-} from "./_storage.js";
+import { getAdminStore } from "./_storage.js";
 
 const USERNAME_REGEX = /^[a-zA-Z0-9._@-]{3,40}$/;
 
@@ -49,7 +44,7 @@ export default async function handler(req, res) {
   res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
   res.setHeader("Pragma", "no-cache");
 
-  const redisConfig = getRedisConfig();
+  const adminStore = getAdminStore();
 
   if (req.method === "GET") {
     const payload = verifyJwt(getBearerToken(req));
@@ -58,7 +53,7 @@ export default async function handler(req, res) {
     }
 
     try {
-      const storedAdmins = redisConfig ? await readAdminsFromRedis(redisConfig) : {};
+      const storedAdmins = adminStore ? await adminStore.read() : {};
       return res.status(200).json({
         authenticated: true,
         user: {
@@ -66,7 +61,7 @@ export default async function handler(req, res) {
           role: payload.role || "admin",
           isDefaultCreds: Boolean(payload.isDefaultCreds) && Object.keys(storedAdmins).length === 0,
         },
-        canManageUsers: Boolean(redisConfig),
+        canManageUsers: Boolean(adminStore),
         admins: sanitizeAdmins(storedAdmins),
         jwtSecretConfigured: isJwtSecretConfigured(),
       });
@@ -100,7 +95,7 @@ export default async function handler(req, res) {
     }
 
     try {
-      const storedAdmins = redisConfig ? await readAdminsFromRedis(redisConfig) : {};
+      const storedAdmins = adminStore ? await adminStore.read() : {};
       const envAdmin = getEnvAdmin();
       const normalized = username.toLowerCase();
 
@@ -142,7 +137,7 @@ export default async function handler(req, res) {
         token,
         expiresAt,
         user: { ...matchedUser, isDefaultCreds },
-        canManageUsers: Boolean(redisConfig),
+        canManageUsers: Boolean(adminStore),
         admins: sanitizeAdmins(storedAdmins),
         jwtSecretConfigured: isJwtSecretConfigured(),
       });
@@ -159,14 +154,14 @@ export default async function handler(req, res) {
     return res.status(401).json({ error: "Session expired. Please sign in again." });
   }
 
-  if (!redisConfig) {
+  if (!adminStore) {
     return res.status(503).json({
-      error: "Connect Upstash Redis in Vercel Storage to create and manage admin accounts in-app, or set ADMIN_USERNAME and ADMIN_PASSWORD in Vercel Environment Variables.",
+      error: "Add MONGODB_URI in Vercel Environment Variables to create and manage admin accounts in-app, or set ADMIN_USERNAME and ADMIN_PASSWORD.",
     });
   }
 
   try {
-    const storedAdmins = await readAdminsFromRedis(redisConfig);
+    const storedAdmins = await adminStore.read();
 
     if (action === "create_admin") {
       const username = String(body.username || "").trim();
@@ -191,7 +186,7 @@ export default async function handler(req, res) {
         createdAt: new Date().toISOString(),
         createdBy: session.username || session.sub,
       };
-      await saveAdminToRedis(redisConfig, username, record);
+      await adminStore.save(username, record);
       storedAdmins[username.toLowerCase()] = record;
 
       return res.status(200).json({
@@ -239,7 +234,7 @@ export default async function handler(req, res) {
         createdAt: stored?.createdAt || new Date().toISOString(),
         createdBy: stored?.createdBy || currentUsername,
       };
-      await saveAdminToRedis(redisConfig, currentUsername, record);
+      await adminStore.save(currentUsername, record);
       storedAdmins[normalized] = record;
 
       const { token, expiresAt } = signJwt({
@@ -273,7 +268,7 @@ export default async function handler(req, res) {
         return res.status(400).json({ error: "Cannot delete the last remaining admin account." });
       }
 
-      await deleteAdminFromRedis(redisConfig, targetUsername);
+      await adminStore.remove(targetUsername);
       delete storedAdmins[targetNorm];
 
       return res.status(200).json({
