@@ -16,11 +16,11 @@ export default async function handler(req, res) {
     if (wantsFresh) {
       res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
     } else {
-      // Cached in browser (60s) and Vercel Edge CDN (10m) with 24h stale-while-revalidate
-      // to keep Vercel Fast Origin Transfer near zero.
+      // Short CDN cache (15s) + ETag (304) so edits show up on all devices quickly
+      // while still preventing repeated origin hits.
       res.setHeader(
         "Cache-Control",
-        "public, max-age=60, s-maxage=600, stale-while-revalidate=86400"
+        "public, max-age=5, s-maxage=15, stale-while-revalidate=60"
       );
     }
 

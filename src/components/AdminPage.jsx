@@ -127,6 +127,7 @@ export default function AdminPage() {
 
   const [cloudStatus, setCloudStatus] = useState("checking"); // "checking" | "ready" | "unconfigured" | "saving" | "synced" | "error"
   const [cloudBackend, setCloudBackend] = useState("");
+  const [lastSavedAt, setLastSavedAt] = useState("");
 
   const cloudConfiguredRef = useRef(null);
   const pendingUpdatesRef = useRef({});
@@ -317,10 +318,14 @@ export default function AdminPage() {
         cloudConfiguredRef.current = true;
         if (lastData.backend) setCloudBackend(lastData.backend);
         setCloudStatus("synced");
+        setLastSavedAt(
+          new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+        );
         window.dispatchEvent(new Event("paramount_images_updated"));
-        if (notifySuccess) {
-          showToast("All changes saved online.", "success");
-        }
+        showToast(
+          notifySuccess ? "All changes saved to database." : "Saved to database.",
+          "success"
+        );
       } catch {
         setCloudStatus("error");
         showToast("Network error while saving online.", "error");
@@ -332,6 +337,9 @@ export default function AdminPage() {
   const scheduleCloudSync = (updatesObj, immediate = false) => {
     Object.assign(pendingUpdatesRef.current, updatesObj);
     if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+    if (cloudConfiguredRef.current !== false) {
+      setCloudStatus("saving");
+    }
 
     syncTimerRef.current = setTimeout(() => {
       const batch = { ...pendingUpdatesRef.current };
@@ -1081,13 +1089,28 @@ export default function AdminPage() {
                 <h1 className="font-bold text-white text-sm sm:text-base truncate">
                   Menu Admin
                 </h1>
-                {isCloudLive ? (
+                {cloudStatus === "saving" ? (
+                  <span
+                    title={cloudBackend || "Saving changes"}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#DFB76C]/15 border border-[#DFB76C]/40 text-[#DFB76C] text-[11px] font-medium"
+                  >
+                    <span className="w-2.5 h-2.5 rounded-full border-2 border-[#DFB76C] border-t-transparent animate-spin" />
+                    Saving...
+                  </span>
+                ) : cloudStatus === "error" ? (
+                  <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-red-500/10 border border-red-500/30 text-red-300 text-[11px] font-medium">
+                    <span className="w-1.5 h-1.5 rounded-full bg-red-400" />
+                    Save failed
+                  </span>
+                ) : isCloudLive ? (
                   <span
                     title={cloudBackend}
                     className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-[11px] font-medium"
                   >
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                    {cloudStatus === "saving" ? "Saving..." : "Live"}
+                    {cloudStatus === "synced" && lastSavedAt
+                      ? `Saved ${lastSavedAt}`
+                      : "Live"}
                   </span>
                 ) : cloudStatus === "unconfigured" ? (
                   <button
@@ -1109,10 +1132,14 @@ export default function AdminPage() {
           <div className="flex items-center gap-2">
             <button
               type="button"
+              disabled={cloudStatus === "saving"}
               onClick={handleSaveAll}
-              className="px-3.5 py-2 bg-[#DFB76C] hover:bg-[#E7C47E] text-black font-semibold text-xs rounded-lg transition-colors cursor-pointer"
+              className="px-3.5 py-2 bg-[#DFB76C] hover:bg-[#E7C47E] disabled:opacity-70 text-black font-semibold text-xs rounded-lg transition-colors cursor-pointer inline-flex items-center gap-1.5"
             >
-              Save All
+              {cloudStatus === "saving" && (
+                <span className="w-3 h-3 rounded-full border-2 border-black border-t-transparent animate-spin" />
+              )}
+              <span>{cloudStatus === "saving" ? "Saving..." : "Save All"}</span>
             </button>
 
             <button
