@@ -57,30 +57,15 @@ export default function MenuPage() {
       fetchCloudImages(true);
     };
 
-    const handleVisibilityOrFocus = () => {
-      if (document.visibilityState !== "hidden") {
-        handleLocalSync();
-      }
-    };
-
-    fetchCloudImages();
-    const interval = setInterval(() => {
-      if (document.visibilityState === "visible") {
-        fetchCloudImages();
-      }
-    }, 60000);
+    // Fetch once on initial load (CDN-cached, no background polling to save origin transfer)
+    fetchCloudImages(false);
 
     window.addEventListener("storage", handleLocalSync);
     window.addEventListener("paramount_images_updated", handleLocalSync);
-    window.addEventListener("focus", handleVisibilityOrFocus);
-    document.addEventListener("visibilitychange", handleVisibilityOrFocus);
     return () => {
       cancelled = true;
-      clearInterval(interval);
       window.removeEventListener("storage", handleLocalSync);
       window.removeEventListener("paramount_images_updated", handleLocalSync);
-      window.removeEventListener("focus", handleVisibilityOrFocus);
-      document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
     };
   }, []);
 

@@ -1,7 +1,8 @@
 // Vercel Serverless API for live menu overrides across all devices.
-// GET is public and CDN-cached (cuts Vercel Fast Origin Transfer).
+// GET is public, ETag-validated, and Edge-CDN cached to minimize Vercel Fast Origin Transfer.
 // POST requires a Bearer JWT.
 
+import crypto from "node:crypto";
 import { verifyJwt, getBearerToken, parseJsonBody } from "./_jwt.js";
 import { getMenuStore } from "./_storage.js";
 
@@ -9,14 +10,18 @@ export default async function handler(req, res) {
   const store = getMenuStore();
 
   if (req.method === "GET") {
-    const wantsFresh = String(req.query?.fresh || "") === "1" ||
-      /[?&]fresh=1\b/.test(req.url || "");
+    const wantsFresh =
+      String(req.query?.fresh || "") === "1" || /[?&]fresh=1\b/.test(req.url || "");
 
     if (wantsFresh) {
       res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
     } else {
-      // Served from Vercel's CDN for 60s, then refreshed in the background.
-      res.setHeader("Cache-Control", "public, max-age=0, s-maxage=60, stale-while-revalidate=600");
+      // Cached in browser (60s) and Vercel Edge CDN (10m) with 24h stale-while-revalidate
+      // to keep Vercel Fast Origin Transfer near zero.
+      res.setHeader(
+        "Cache-Control",
+        "public, max-age=60, s-maxage=600, stale-while-revalidate=86400"
+      );
     }
 
     if (!store) {
@@ -24,7 +29,19 @@ export default async function handler(req, res) {
     }
     try {
       const images = await store.read();
-      return res.status(200).json({ configured: true, backend: store.backend, images });
+      const bodyObj = { configured: true, backend: store.backend, images };
+      const bodyStr = JSON.stringify(bodyObj);
+
+      if (!wantsFresh) {
+        const etag = `"${crypto.createHash("sha1").update(bodyStr).digest("hex")}"`;
+        res.setHeader("ETag", etag);
+        if (req.headers?.["if-none-match"] === etag) {
+          res.status(304);
+          return typeof res.end === "function" ? res.end() : res.json(null);
+        }
+      }
+
+      return res.status(200).json(bodyObj);
     } catch (err) {
       res.setHeader("Cache-Control", "no-store");
       return res.status(500).json({ configured: true, error: err.message, images: {} });
@@ -43,7 +60,9 @@ export default async function handler(req, res) {
 
     const session = verifyJwt(getBearerToken(req));
     if (!session) {
-      return res.status(401).json({ error: "Session expired or unauthorized. Please sign in again." });
+      return res
+        .status(401)
+        .json({ error: "Session expired or unauthorized. Please sign in again." });
     }
 
     try {
@@ -56,9 +75,13 @@ export default async function handler(req, res) {
       }
 
       await store.write(updates, isReplace);
-      return res.status(200).json({ ok: true, backend: store.backend, updatedAt: Date.now() });
+      return res
+        .status(200)
+        .json({ ok: true, backend: store.backend, updatedAt: Date.now() });
     } catch (err) {
-      return res.status(500).json({ error: err.message || "Failed to save changes online." });
+      return res
+        .status(500)
+        .json({ error: err.message || "Failed to save changes online." });
     }
   }
 

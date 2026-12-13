@@ -1,4 +1,5 @@
 // MongoDB connection + storage helpers for menu overrides and admin accounts.
+// Supports primary MONGODB_URI with automatic failover to MONGODB_URI_BACKUP.
 // Connection is cached on globalThis so warm serverless invocations reuse it.
 
 import { MongoClient } from "mongodb";
@@ -7,27 +8,46 @@ const MENU_COLLECTION = "menu_overrides";
 const ADMINS_COLLECTION = "admin_users";
 
 export function getMongoConfig() {
-  const uri = (process.env.MONGODB_URI || process.env.MONGO_URI || "").trim();
-  if (!uri) return null;
+  const primary = (process.env.MONGODB_URI || process.env.MONGO_URI || "").trim();
+  const backup = (process.env.MONGODB_URI_BACKUP || "").trim();
+  const uris = [primary, backup].filter(Boolean);
+  if (uris.length === 0) return null;
   const dbName = (process.env.MONGODB_DB || "paramount").trim();
-  return { uri, dbName };
+  return { uri: uris[0], backupUri: uris[1] || "", uris, dbName };
+}
+
+async function connectUri(uri) {
+  const cache = (globalThis.__paramountMongo ||= {});
+  if (cache.clientPromise && cache.uri === uri) {
+    return cache.clientPromise;
+  }
+  const client = new MongoClient(uri, {
+    maxPoolSize: 5,
+    serverSelectionTimeoutMS: 8000,
+  });
+  cache.uri = uri;
+  cache.clientPromise = client.connect().catch((err) => {
+    if (cache.uri === uri) {
+      cache.clientPromise = null;
+      cache.uri = null;
+    }
+    throw err;
+  });
+  return cache.clientPromise;
 }
 
 async function getDb(config) {
-  const cache = (globalThis.__paramountMongo ||= {});
-  if (!cache.clientPromise || cache.uri !== config.uri) {
-    const client = new MongoClient(config.uri, {
-      maxPoolSize: 5,
-      serverSelectionTimeoutMS: 8000,
-    });
-    cache.uri = config.uri;
-    cache.clientPromise = client.connect().catch((err) => {
-      cache.clientPromise = null;
-      throw err;
-    });
+  const uris = config.uris?.length ? config.uris : [config.uri];
+  let lastErr;
+  for (const uri of uris) {
+    try {
+      const client = await connectUri(uri);
+      return client.db(config.dbName);
+    } catch (err) {
+      lastErr = err;
+    }
   }
-  const client = await cache.clientPromise;
-  return client.db(config.dbName);
+  throw lastErr;
 }
 
 function serializeValue(v) {
