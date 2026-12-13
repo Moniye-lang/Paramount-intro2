@@ -11,6 +11,7 @@ import {
 } from "../utils/menuOverrides";
 
 const STORAGE_KEY = "paramount_menu_images";
+const PENDING_KEY = "paramount_pending_updates";
 const TOKEN_KEY = "paramount_admin_jwt";
 const USER_KEY = "paramount_admin_user";
 
@@ -128,10 +129,29 @@ export default function AdminPage() {
   const [cloudStatus, setCloudStatus] = useState("checking"); // "checking" | "ready" | "unconfigured" | "saving" | "synced" | "error"
   const [cloudBackend, setCloudBackend] = useState("");
   const [lastSavedAt, setLastSavedAt] = useState("");
+  const [saveError, setSaveError] = useState("");
+  const [unsavedCount, setUnsavedCount] = useState(() => {
+    try {
+      const pending = JSON.parse(localStorage.getItem(PENDING_KEY) || "{}");
+      return Object.keys(pending).length;
+    } catch {
+      return 0;
+    }
+  });
 
   const cloudConfiguredRef = useRef(null);
   const pendingUpdatesRef = useRef({});
+  const failedQueueRef = useRef((() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(PENDING_KEY) || "{}");
+      return saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {};
+    } catch {
+      return {};
+    }
+  })());
   const syncTimerRef = useRef(null);
+  const retryTimerRef = useRef(null);
+  const retryAttemptRef = useRef(0);
   const writeChainRef = useRef(Promise.resolve());
   const justPastedRef = useRef(false);
   const toastTimerRef = useRef(null);
@@ -249,6 +269,19 @@ export default function AdminPage() {
     };
   }, [authToken]);
 
+  const persistFailedQueue = (queueObj) => {
+    failedQueueRef.current = queueObj;
+    const count = Object.keys(queueObj).length;
+    setUnsavedCount(count);
+    try {
+      if (count > 0) {
+        localStorage.setItem(PENDING_KEY, JSON.stringify(queueObj));
+      } else {
+        localStorage.removeItem(PENDING_KEY);
+      }
+    } catch {}
+  };
+
   const pushUpdatesToCloud = (
     updates,
     { replaceAll = false, notifySuccess = false, forceAttempt = false } = {}
@@ -256,9 +289,43 @@ export default function AdminPage() {
     writeChainRef.current = writeChainRef.current.then(async () => {
       if (cloudConfiguredRef.current === false && !forceAttempt) return;
       if (!authToken) return;
+      if (retryTimerRef.current) {
+        clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
+
+      // Include any previously failed edits so nothing is ever lost
+      const combinedUpdates = replaceAll
+        ? { ...(updates || {}) }
+        : { ...failedQueueRef.current, ...(updates || {}) };
+
       setCloudStatus("saving");
+      setSaveError("");
+
+      const handleFailure = (message) => {
+        setCloudStatus("error");
+        setSaveError(message);
+        if (!replaceAll) {
+          persistFailedQueue({ ...failedQueueRef.current, ...combinedUpdates });
+        } else {
+          persistFailedQueue({ ...failedQueueRef.current, ...updates });
+        }
+        showToast(message, "error");
+
+        // Automatic retry backoff (3s, 8s, 15s)
+        const delays = [3000, 8000, 15000];
+        if (retryAttemptRef.current < delays.length) {
+          const delay = delays[retryAttemptRef.current++];
+          retryTimerRef.current = setTimeout(() => {
+            if (Object.keys(failedQueueRef.current).length > 0) {
+              pushUpdatesToCloud(failedQueueRef.current, { forceAttempt: true });
+            }
+          }, delay);
+        }
+      };
+
       try {
-        const entries = Object.entries(updates || {});
+        const entries = Object.entries(combinedUpdates);
         const MAX_CHUNK_BYTES = 1_500_000;
         const chunks = [];
         let currentChunk = {};
@@ -308,14 +375,16 @@ export default function AdminPage() {
             return;
           }
           if (!res.ok) {
-            setCloudStatus("error");
-            showToast(data.error || `Failed to save changes online (${res.status}).`, "error");
+            handleFailure(data.error || `Failed to save changes online (${res.status}).`);
             return;
           }
           lastData = data;
         }
 
         cloudConfiguredRef.current = true;
+        retryAttemptRef.current = 0;
+        persistFailedQueue({});
+        setSaveError("");
         if (lastData.backend) setCloudBackend(lastData.backend);
         setCloudStatus("synced");
         setLastSavedAt(
@@ -327,11 +396,42 @@ export default function AdminPage() {
           "success"
         );
       } catch {
-        setCloudStatus("error");
-        showToast("Network error while saving online.", "error");
+        handleFailure("Network error while saving. Auto-retrying...");
       }
     });
     return writeChainRef.current;
+  };
+
+  // Auto-retry any queued unsaved edits when browser comes back online + warn on tab close
+  useEffect(() => {
+    const handleOnline = () => {
+      if (authToken && Object.keys(failedQueueRef.current).length > 0) {
+        retryAttemptRef.current = 0;
+        pushUpdatesToCloud(failedQueueRef.current, { forceAttempt: true, notifySuccess: true });
+      }
+    };
+    const handleBeforeUnload = (e) => {
+      if (cloudStatus === "saving" || Object.keys(failedQueueRef.current).length > 0) {
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    };
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("beforeunload", handleBeforeUnload);
+    };
+  }, [authToken, cloudStatus]);
+
+  const handleRetrySave = () => {
+    retryAttemptRef.current = 0;
+    const queued = failedQueueRef.current;
+    if (Object.keys(queued).length > 0) {
+      pushUpdatesToCloud(queued, { forceAttempt: true, notifySuccess: true });
+    } else {
+      handleSaveAll();
+    }
   };
 
   const scheduleCloudSync = (updatesObj, immediate = false) => {
@@ -773,7 +873,7 @@ export default function AdminPage() {
       const img = new Image();
       img.onload = () => {
         const canvas = document.createElement("canvas");
-        const maxDim = 640;
+        const maxDim = 480;
         let { width, height } = img;
         if (width > maxDim || height > maxDim) {
           if (width > height) {
@@ -787,7 +887,7 @@ export default function AdminPage() {
         canvas.width = width;
         canvas.height = height;
         canvas.getContext("2d").drawImage(img, 0, 0, width, height);
-        const dataUrl = canvas.toDataURL("image/jpeg", 0.75);
+        const dataUrl = canvas.toDataURL("image/jpeg", 0.68);
         handleImageChange(key, dataUrl, true);
         showToast("Image uploaded.", "success");
       };
@@ -1226,6 +1326,38 @@ export default function AdminPage() {
           </div>
         </div>
       </header>
+
+      {/* Fail-safe Unsaved Changes Banner */}
+      {(cloudStatus === "error" || unsavedCount > 0) && (
+        <div className="bg-[#231417] border-b border-red-500/35">
+          <div className="max-w-6xl mx-auto px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="text-red-200">
+              <span className="font-semibold text-red-100">
+                {unsavedCount > 0
+                  ? `${unsavedCount} unsaved ${unsavedCount === 1 ? "change" : "changes"} queued locally.`
+                  : "Could not save changes to database."}
+              </span>{" "}
+              {saveError && <span className="text-red-300/90">{saveError}</span>}
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleRetrySave}
+                className="px-3 py-1 bg-[#DFB76C] hover:bg-[#E7C47E] text-black font-semibold rounded-lg cursor-pointer transition-colors"
+              >
+                Retry Save
+              </button>
+              <button
+                type="button"
+                onClick={handleExportJSON}
+                className="px-3 py-1 bg-white/10 hover:bg-white/15 text-slate-100 font-medium rounded-lg cursor-pointer transition-colors"
+              >
+                Download Backup
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Main Body */}
       <main className="max-w-6xl mx-auto px-4 sm:px-6 py-6 flex-1 w-full space-y-5">
