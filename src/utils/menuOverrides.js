@@ -33,9 +33,9 @@ export function getCategoryGroup(catOrId, categoriesList = []) {
       : categoriesList.find((c) => c && c.id === catOrId) || { id: catOrId, name: "" };
 
   const id = String(catObj.id || "").toLowerCase();
+  if (DRINK_CATEGORY_IDS.has(id)) return "drinks";
   if (catObj.group === "drinks") return "drinks";
   if (catObj.group === "dishes") return "dishes";
-  if (DRINK_CATEGORY_IDS.has(id)) return "drinks";
   if (DRINK_NAME_REGEX.test(`${id} ${catObj.name || ""}`)) return "drinks";
   return "dishes";
 }
