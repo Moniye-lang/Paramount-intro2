@@ -1,3 +1,45 @@
+export const DRINK_CATEGORY_IDS = new Set([
+  "beers",
+  "beverages",
+  "smoothies",
+  "milkshakes",
+  "liqueurs",
+  "liquers",
+  "mixers",
+  "garnish",
+  "syrups",
+  "energy-drinks",
+  "wines-sparkling",
+  "other-drinks",
+  "gin",
+  "rum",
+  "vodka",
+  "whiskey",
+  "cognac-brandy",
+  "tequila",
+  "mocktails",
+  "cocktails",
+  "shots",
+]);
+
+const DRINK_NAME_REGEX =
+  /\b(drink|drinks|beer|beers|wine|wines|sparkling|champagne|liquor|liquer|liquers|liqueur|liqueurs|whiskey|whisky|vodka|gin|rum|tequila|brandy|cognac|cocktail|cocktails|mocktail|mocktails|shot|shots|smoothie|smoothies|milkshake|milkshakes|juice|juices|soda|mixer|mixers|syrup|syrups|garnish|beverage|beverages|spirit|spirits|bitters|stout)\b/i;
+
+export function getCategoryGroup(catOrId, categoriesList = []) {
+  if (!catOrId) return "dishes";
+  const catObj =
+    typeof catOrId === "object"
+      ? catOrId
+      : categoriesList.find((c) => c && c.id === catOrId) || { id: catOrId, name: "" };
+
+  const id = String(catObj.id || "").toLowerCase();
+  if (catObj.group === "drinks") return "drinks";
+  if (catObj.group === "dishes") return "dishes";
+  if (DRINK_CATEGORY_IDS.has(id)) return "drinks";
+  if (DRINK_NAME_REGEX.test(`${id} ${catObj.name || ""}`)) return "drinks";
+  return "dishes";
+}
+
 export function cleanImageUrl(raw) {
   if (!raw) return "";
   const trimmed = String(raw).trim();
@@ -297,8 +339,19 @@ export function resolveMenuData(baseItems, baseCategories, overrides) {
     items.push({ base: rawItem, merged });
   }
 
+  // Sort categories so "Full Menu" is first, followed by ALL food categories together,
+  // then ALL drink categories together (preserving relative order within each group).
+  const allCat = categories.filter((c) => c.id === "all");
+  const foodCats = categories.filter(
+    (c) => c.id !== "all" && getCategoryGroup(c) === "dishes"
+  );
+  const drinkCats = categories.filter(
+    (c) => c.id !== "all" && getCategoryGroup(c) === "drinks"
+  );
+  const orderedCategories = [...allCat, ...foodCats, ...drinkCats];
+
   return {
-    categories,
+    categories: orderedCategories,
     items,
     deletedItems,
     deletedCategories,

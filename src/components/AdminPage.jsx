@@ -3,6 +3,7 @@ import { MENU_ITEMS, CATEGORIES } from "../data/menuData";
 import { SearchIcon, CloseIcon } from "./Icons";
 import {
   cleanImageUrl,
+  getCategoryGroup,
   slugifyCategoryId,
   createDishId,
   resolveMenuData,
@@ -14,36 +15,6 @@ const PENDING_KEY = "paramount_pending_updates";
 const NOTIFY_KEY = "paramount_admin_notify";
 const TOKEN_KEY = "paramount_admin_jwt";
 const USER_KEY = "paramount_admin_user";
-
-const DRINK_CATEGORY_IDS = new Set([
-  "beers",
-  "beverages",
-  "smoothies",
-  "milkshakes",
-  "liqueurs",
-  "mixers",
-  "garnish",
-  "syrups",
-  "energy-drinks",
-  "wines-sparkling",
-  "other-drinks",
-  "gin",
-  "rum",
-  "vodka",
-  "whiskey",
-  "cognac-brandy",
-  "tequila",
-  "mocktails",
-  "cocktails",
-  "shots",
-]);
-
-function getCategoryGroup(categoryId, customCategories = []) {
-  if (DRINK_CATEGORY_IDS.has(categoryId)) return "drinks";
-  const custom = customCategories.find((c) => c.id === categoryId);
-  if (custom?.group === "drinks") return "drinks";
-  return "dishes";
-}
 
 export default function AdminPage() {
   const [authToken, setAuthToken] = useState(() => {
