@@ -817,7 +817,8 @@ export default function AdminPage() {
 
     const existingIds = new Set([
       ...MENU_ITEMS.map((m) => m.id),
-      ...parseJsonArray(overrides.__custom_items).map((m) => m.id),
+      ...resolvedItems.map(({ base }) => base.id),
+      ...deletedItems.map(({ base }) => base.id),
     ]);
     const id = createDishId(category, existingIds);
 
@@ -842,8 +843,14 @@ export default function AdminPage() {
       description: newDishDesc.trim(),
     };
 
-    const nextCustom = [...parseJsonArray(overrides.__custom_items), newItem];
-    applyLocalOverrides({ __custom_items: JSON.stringify(nextCustom) }, true);
+    // Atomic per-dish key so concurrent edits across devices never overwrite other dishes
+    applyLocalOverrides(
+      {
+        [`__item__${id}`]: JSON.stringify(newItem),
+        [`__del_item__${id}`]: "",
+      },
+      true
+    );
     setAddDishModalOpen(false);
     if (selectedCategory !== "all" && selectedCategory !== category) {
       setSelectedCategory(category);
@@ -853,28 +860,14 @@ export default function AdminPage() {
   };
 
   const handleDeleteDish = (dish) => {
-    const currentCustom = parseJsonArray(overrides.__custom_items);
-    const nextCustom = currentCustom.filter((i) => i.id !== dish.id);
-    const updates = {
-      __custom_items: JSON.stringify(nextCustom),
-    };
-
-    if (MENU_ITEMS.some((m) => m.id === dish.id)) {
-      const currentDeleted = parseJsonArray(overrides.__deleted_items);
-      if (!currentDeleted.includes(dish.id)) {
-        updates.__deleted_items = JSON.stringify([...currentDeleted, dish.id]);
-      }
-    }
-
-    applyLocalOverrides(updates, true);
+    // Atomic delete flag (works for both built-in and custom dishes; never overwrites other items)
+    applyLocalOverrides({ [`__del_item__${dish.id}`]: "1" }, true);
     setConfirmDeleteDishId(null);
     showToast(`Removed "${dish.name}".`, "info");
   };
 
   const handleRestoreDish = (dishId) => {
-    const currentDeleted = parseJsonArray(overrides.__deleted_items);
-    const nextDeleted = currentDeleted.filter((id) => id !== dishId);
-    applyLocalOverrides({ __deleted_items: JSON.stringify(nextDeleted) }, true);
+    applyLocalOverrides({ [`__del_item__${dishId}`]: "" }, true);
     showToast("Dish restored.", "success");
   };
 
@@ -888,7 +881,8 @@ export default function AdminPage() {
 
     const allKnownIds = new Set([
       ...CATEGORIES.map((c) => c.id),
-      ...parseJsonArray(overrides.__custom_categories).map((c) => c.id),
+      ...activeCategories.map((c) => c.id),
+      ...deletedCategories.map((c) => c.id),
     ]);
     const id = slugifyCategoryId(name, allKnownIds);
     const note = newCatNote.trim();
@@ -899,12 +893,12 @@ export default function AdminPage() {
       ...(note ? { note } : {}),
     };
 
-    const nextCustomCats = [
-      ...parseJsonArray(overrides.__custom_categories),
-      newCat,
-    ];
+    // Atomic per-category key so concurrent edits never wipe out other custom categories
     applyLocalOverrides(
-      { __custom_categories: JSON.stringify(nextCustomCats) },
+      {
+        [`__cat__${id}`]: JSON.stringify(newCat),
+        [`__del_cat__${id}`]: "",
+      },
       true
     );
     setNewCatName("");
@@ -914,43 +908,13 @@ export default function AdminPage() {
 
   const handleDeleteCategory = (cat) => {
     if (!cat || cat.id === "all") return;
-    const currentCustomCats = parseJsonArray(overrides.__custom_categories);
-    const nextCustomCats = currentCustomCats.filter((c) => c.id !== cat.id);
-    const updates = {
-      __custom_categories: JSON.stringify(nextCustomCats),
-    };
-
-    if (CATEGORIES.some((c) => c.id === cat.id)) {
-      const currentDeletedCats = parseJsonArray(overrides.__deleted_categories);
-      if (!currentDeletedCats.includes(cat.id)) {
-        updates.__deleted_categories = JSON.stringify([
-          ...currentDeletedCats,
-          cat.id,
-        ]);
-      }
-    } else {
-      // Also clean up custom dishes that belonged solely to this custom category
-      const currentCustomItems = parseJsonArray(overrides.__custom_items);
-      const nextCustomItems = currentCustomItems.filter(
-        (i) => i.category !== cat.id
-      );
-      if (nextCustomItems.length !== currentCustomItems.length) {
-        updates.__custom_items = JSON.stringify(nextCustomItems);
-      }
-    }
-
-    applyLocalOverrides(updates, true);
+    applyLocalOverrides({ [`__del_cat__${cat.id}`]: "1" }, true);
     setConfirmDeleteCatId(null);
     showToast(`Removed category "${cat.name}".`, "info");
   };
 
   const handleRestoreCategory = (catId) => {
-    const currentDeletedCats = parseJsonArray(overrides.__deleted_categories);
-    const nextDeletedCats = currentDeletedCats.filter((id) => id !== catId);
-    applyLocalOverrides(
-      { __deleted_categories: JSON.stringify(nextDeletedCats) },
-      true
-    );
+    applyLocalOverrides({ [`__del_cat__${catId}`]: "" }, true);
     showToast("Category restored.", "success");
   };
 
@@ -1098,8 +1062,8 @@ export default function AdminPage() {
   };
 
   const customCategoriesList = useMemo(
-    () => parseJsonArray(overrides.__custom_categories),
-    [overrides.__custom_categories]
+    () => activeCategories.filter((c) => customCategoryIds.has(c.id)),
+    [activeCategories, customCategoryIds]
   );
 
   // Merge all items cleanly for display and counting

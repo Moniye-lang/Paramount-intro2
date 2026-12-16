@@ -138,18 +138,69 @@ export function applyOverridesToItem(item, overrides) {
 
 export function resolveMenuData(baseItems, baseCategories, overrides) {
   const safeOverrides = overrides && typeof overrides === "object" ? overrides : {};
+
+  // 1. Collect deleted categories & items from both legacy arrays and atomic keys
   const deletedCatIds = new Set(
     parseJsonArray(safeOverrides.__deleted_categories).filter((id) => id && id !== "all")
   );
   const deletedItemIds = new Set(parseJsonArray(safeOverrides.__deleted_items).filter(Boolean));
-  const customCategories = parseJsonArray(safeOverrides.__custom_categories).filter(
-    (c) => c && typeof c.id === "string" && c.id && c.id !== "all" && typeof c.name === "string" && c.name.trim()
-  );
-  const customItems = parseJsonArray(safeOverrides.__custom_items).filter(
-    (i) => i && typeof i.id === "string" && i.id && typeof i.name === "string"
-  );
 
-  // Merge active categories without duplicate IDs
+  const customCatMap = new Map();
+  for (const c of parseJsonArray(safeOverrides.__custom_categories)) {
+    if (c && typeof c.id === "string" && c.id && c.id !== "all" && typeof c.name === "string" && c.name.trim()) {
+      customCatMap.set(c.id, c);
+    }
+  }
+
+  const customItemMap = new Map();
+  for (const i of parseJsonArray(safeOverrides.__custom_items)) {
+    if (i && typeof i.id === "string" && i.id && typeof i.name === "string") {
+      customItemMap.set(i.id, i);
+    }
+  }
+
+  // Apply atomic per-entity keys (concurrent-safe across multiple devices/tabs)
+  for (const [k, v] of Object.entries(safeOverrides)) {
+    if (k.startsWith("__del_item__")) {
+      const id = k.slice("__del_item__".length);
+      if (!id) continue;
+      if (v === "1" || v === true) deletedItemIds.add(id);
+      else deletedItemIds.delete(id);
+    } else if (k.startsWith("__del_cat__")) {
+      const id = k.slice("__del_cat__".length);
+      if (!id || id === "all") continue;
+      if (v === "1" || v === true) deletedCatIds.add(id);
+      else deletedCatIds.delete(id);
+    } else if (k.startsWith("__cat__")) {
+      const id = k.slice("__cat__".length);
+      if (!id || id === "all") continue;
+      if (!v) {
+        customCatMap.delete(id);
+      } else {
+        try {
+          const parsed = typeof v === "string" ? JSON.parse(v) : v;
+          if (parsed && typeof parsed.name === "string" && parsed.name.trim()) {
+            customCatMap.set(id, { ...parsed, id });
+          }
+        } catch {}
+      }
+    } else if (k.startsWith("__item__")) {
+      const id = k.slice("__item__".length);
+      if (!id) continue;
+      if (!v) {
+        customItemMap.delete(id);
+      } else {
+        try {
+          const parsed = typeof v === "string" ? JSON.parse(v) : v;
+          if (parsed && typeof parsed.name === "string") {
+            customItemMap.set(id, { ...parsed, id });
+          }
+        } catch {}
+      }
+    }
+  }
+
+  // 2. Merge active categories without duplicate IDs
   const seenCatIds = new Set();
   const categories = [];
   const deletedCategories = [];
@@ -165,20 +216,21 @@ export function resolveMenuData(baseItems, baseCategories, overrides) {
   }
 
   const customCategoryIds = new Set();
-  for (const cat of customCategories) {
+  for (const cat of customCatMap.values()) {
     customCategoryIds.add(cat.id);
     if (seenCatIds.has(cat.id) || deletedCatIds.has(cat.id)) continue;
     seenCatIds.add(cat.id);
     categories.push({
       id: cat.id,
       name: cat.name.trim(),
+      ...(cat.group ? { group: cat.group } : {}),
       ...(cat.note ? { note: String(cat.note).trim() } : {}),
     });
   }
 
   const activeCatIdSet = new Set(categories.filter((c) => c.id !== "all").map((c) => c.id));
 
-  // Merge items without duplicate IDs
+  // 3. Merge items without duplicate IDs
   const seenItemIds = new Set();
   const baseItemIds = new Set();
   const customItemIds = new Set();
@@ -191,7 +243,7 @@ export function resolveMenuData(baseItems, baseCategories, overrides) {
     combinedRaw.push(item);
   }
 
-  for (const item of customItems) {
+  for (const item of customItemMap.values()) {
     customItemIds.add(item.id);
     if (seenItemIds.has(item.id)) continue;
     seenItemIds.add(item.id);
@@ -214,13 +266,27 @@ export function resolveMenuData(baseItems, baseCategories, overrides) {
   for (const rawItem of combinedRaw) {
     const merged = applyOverridesToItem(rawItem, safeOverrides);
     if (deletedItemIds.has(rawItem.id)) {
-      if (baseItemIds.has(rawItem.id)) {
-        deletedItems.push({ base: rawItem, merged });
-      }
+      deletedItems.push({ base: rawItem, merged });
       continue;
     }
-    if (!activeCatIdSet.has(merged.category)) {
+    if (deletedCatIds.has(merged.category)) {
       continue;
+    }
+    // Never silently drop a non-deleted item if its category ID was renamed/orphaned
+    if (!activeCatIdSet.has(merged.category)) {
+      if (merged.category === "others" && activeCatIdSet.has("other-drinks")) {
+        merged.category = "other-drinks";
+      } else {
+        const fallbackLabel = String(merged.category || "Other")
+          .replace(/[-_]+/g, " ")
+          .replace(/\b\w/g, (ch) => ch.toUpperCase());
+        const fallbackId = merged.category || "other-drinks";
+        if (!activeCatIdSet.has(fallbackId)) {
+          categories.push({ id: fallbackId, name: fallbackLabel });
+          activeCatIdSet.add(fallbackId);
+        }
+        merged.category = fallbackId;
+      }
     }
     items.push({ base: rawItem, merged });
   }
