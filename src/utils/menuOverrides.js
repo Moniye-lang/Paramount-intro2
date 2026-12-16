@@ -345,6 +345,14 @@ export function resolveMenuData(baseItems, baseCategories, overrides) {
   const foodCats = categories.filter(
     (c) => c.id !== "all" && getCategoryGroup(c) === "dishes"
   );
+  // Keep custom "soup" category positioned directly after "swallow" (alongside "soups")
+  const soupIdx = foodCats.findIndex((c) => c.id === "soup");
+  const swallowIdx = foodCats.findIndex((c) => c.id === "swallow");
+  if (soupIdx !== -1 && swallowIdx !== -1) {
+    const [soupCat] = foodCats.splice(soupIdx, 1);
+    const newSwallowIdx = foodCats.findIndex((c) => c.id === "swallow");
+    foodCats.splice(newSwallowIdx + 1, 0, soupCat);
+  }
   const drinkCats = categories.filter(
     (c) => c.id !== "all" && getCategoryGroup(c) === "drinks"
   );
