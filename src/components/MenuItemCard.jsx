@@ -1,17 +1,8 @@
-import React, { useState, useEffect } from "react";
+import React, { useState } from "react";
 
 export default function MenuItemCard({ item, isGrid = false, onOpenImage }) {
-  const [img1Error, setImg1Error] = useState(false);
-  const [img2Error, setImg2Error] = useState(false);
-
-  // Reset errors whenever item images update
-  useEffect(() => {
-    setImg1Error(false);
-  }, [item.image]);
-
-  useEffect(() => {
-    setImg2Error(false);
-  }, [item.image2]);
+  const [failedImg1, setFailedImg1] = useState("");
+  const [failedImg2, setFailedImg2] = useState("");
 
   // Format price
   const priceDisplay = item.priceRange
@@ -22,8 +13,8 @@ export default function MenuItemCard({ item, isGrid = false, onOpenImage }) {
 
   const img1 = item.image || "";
   const img2 = item.image2 || "";
-  const hasImg1 = Boolean(img1) && !img1Error;
-  const hasImg2 = Boolean(img2) && !img2Error;
+  const hasImg1 = Boolean(img1) && failedImg1 !== img1;
+  const hasImg2 = Boolean(img2) && failedImg2 !== img2;
   const isDual = hasImg1 && hasImg2;
   const hasAnyImage = hasImg1 || hasImg2;
 
@@ -54,7 +45,7 @@ export default function MenuItemCard({ item, isGrid = false, onOpenImage }) {
                 <img
                   src={img1}
                   alt={`${item.name} - Option 1`}
-                  onError={() => setImg1Error(true)}
+                  onError={() => setFailedImg1(img1)}
                   referrerPolicy="no-referrer"
                   loading="lazy"
                   className="w-full h-full object-cover group-hover/img1:scale-110 transition-transform duration-300"
@@ -76,7 +67,7 @@ export default function MenuItemCard({ item, isGrid = false, onOpenImage }) {
                 <img
                   src={img2}
                   alt={`${item.name} - Option 2`}
-                  onError={() => setImg2Error(true)}
+                  onError={() => setFailedImg2(img2)}
                   referrerPolicy="no-referrer"
                   loading="lazy"
                   className="w-full h-full object-cover group-hover/img2:scale-110 transition-transform duration-300"
@@ -104,7 +95,7 @@ export default function MenuItemCard({ item, isGrid = false, onOpenImage }) {
               <img
                 src={hasImg1 ? img1 : img2}
                 alt={item.name}
-                onError={() => (hasImg1 ? setImg1Error(true) : setImg2Error(true))}
+                onError={() => (hasImg1 ? setFailedImg1(img1) : setFailedImg2(img2))}
                 referrerPolicy="no-referrer"
                 loading="lazy"
                 className="w-full h-full object-cover group-hover/single:scale-105 transition-transform duration-300"

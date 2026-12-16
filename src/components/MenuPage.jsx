@@ -44,7 +44,9 @@ export default function MenuPage() {
             images: data.images || {},
           });
         }
-      } catch {}
+      } catch {
+        // Ignore transient network errors on initial load
+      }
     };
 
     const handleLocalSync = () => {
@@ -53,7 +55,9 @@ export default function MenuPage() {
         if (saved) {
           setCustomImages(JSON.parse(saved));
         }
-      } catch {}
+      } catch {
+        // Ignore storage read errors
+      }
       fetchCloudImages(true);
     };
 
@@ -88,11 +92,10 @@ export default function MenuPage() {
     };
   }, [cloudState, customImages]);
 
-  useEffect(() => {
-    if (activeCategory !== "all" && !activeCategories.some((c) => c.id === activeCategory)) {
-      setActiveCategory("all");
-    }
-  }, [activeCategory, activeCategories]);
+  const effectiveCategory =
+    activeCategory === "all" || activeCategories.some((c) => c.id === activeCategory)
+      ? activeCategory
+      : "all";
 
   const searchInputRef = useRef(null);
 
@@ -120,13 +123,13 @@ export default function MenuPage() {
         if (!matchName && !matchDesc && !matchCat) return false;
       }
 
-      if (activeCategory !== "all" && item.category !== activeCategory) {
+      if (effectiveCategory !== "all" && item.category !== effectiveCategory) {
         return false;
       }
 
       return true;
     });
-  }, [activeMenuItems, searchQuery, activeCategory]);
+  }, [activeMenuItems, searchQuery, effectiveCategory]);
 
   const isSearching = searchQuery.trim().length > 0;
 
@@ -246,7 +249,7 @@ export default function MenuPage() {
           {/* Sticky Category Quick Pills */}
           <div className="pt-2">
             <CategoryNav
-              activeCategory={activeCategory}
+              activeCategory={effectiveCategory}
               onSelectCategory={handleSelectCategory}
               categories={activeCategories}
             />
@@ -325,7 +328,7 @@ export default function MenuPage() {
           <div className="space-y-12 sm:space-y-16">
             {activeCategories.filter((c) => c.id !== "all").map((cat) => {
               // If user selected a specific category from pills, only show that category
-              if (activeCategory !== "all" && activeCategory !== cat.id) {
+              if (effectiveCategory !== "all" && effectiveCategory !== cat.id) {
                 return null;
               }
 

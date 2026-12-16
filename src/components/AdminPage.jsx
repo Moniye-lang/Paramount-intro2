@@ -3,7 +3,6 @@ import { MENU_ITEMS, CATEGORIES } from "../data/menuData";
 import { SearchIcon, CloseIcon } from "./Icons";
 import {
   cleanImageUrl,
-  parseJsonArray,
   slugifyCategoryId,
   createDishId,
   resolveMenuData,
@@ -167,6 +166,7 @@ export default function AdminPage() {
   const retryTimerRef = useRef(null);
   const retryAttemptRef = useRef(0);
   const writeChainRef = useRef(Promise.resolve());
+  const pushUpdatesRef = useRef(null);
   const justPastedRef = useRef(false);
   const toastTimerRef = useRef(null);
   const toolsRef = useRef(null);
@@ -177,7 +177,9 @@ export default function AdminPage() {
     try {
       localStorage.setItem(TOKEN_KEY, token);
       localStorage.setItem(USER_KEY, JSON.stringify(userObj));
-    } catch {}
+    } catch {
+      // Ignore storage quota errors
+    }
   };
 
   const clearSession = (message = "") => {
@@ -189,7 +191,9 @@ export default function AdminPage() {
       localStorage.removeItem(USER_KEY);
       localStorage.removeItem("paramount_admin_authenticated");
       localStorage.removeItem("paramount_admin_pin");
-    } catch {}
+    } catch {
+      // Ignore storage errors
+    }
     if (message) setLoginError(message);
   };
 
@@ -210,7 +214,9 @@ export default function AdminPage() {
         return;
       }
       new Notification(title, { body, icon: "/logo.jpg", tag });
-    } catch {}
+    } catch {
+      // Ignore notification errors
+    }
   };
 
   const handleToggleNotifications = async () => {
@@ -220,7 +226,11 @@ export default function AdminPage() {
     }
     if (notifyEnabled) {
       setNotifyEnabled(false);
-      try { localStorage.setItem(NOTIFY_KEY, "off"); } catch {}
+      try {
+        localStorage.setItem(NOTIFY_KEY, "off");
+      } catch {
+        // Ignore storage errors
+      }
       showToast("Browser alerts muted.", "info");
       return;
     }
@@ -234,7 +244,11 @@ export default function AdminPage() {
         : await Notification.requestPermission();
     if (perm === "granted") {
       setNotifyEnabled(true);
-      try { localStorage.setItem(NOTIFY_KEY, "on"); } catch {}
+      try {
+        localStorage.setItem(NOTIFY_KEY, "on");
+      } catch {
+        // Ignore storage errors
+      }
       showToast("Browser save alerts enabled.", "success");
       try {
         new Notification("Paramount Admin", {
@@ -242,7 +256,9 @@ export default function AdminPage() {
           icon: "/logo.jpg",
           tag: "paramount-admin-enabled",
         });
-      } catch {}
+      } catch {
+        // Ignore notification errors
+      }
     } else {
       showToast("Notification permission was not granted.", "info");
     }
@@ -285,7 +301,9 @@ export default function AdminPage() {
             setCurrentUser(authData.user);
             try {
               localStorage.setItem(USER_KEY, JSON.stringify(authData.user));
-            } catch {}
+            } catch {
+              // Ignore storage errors
+            }
           }
           setCanManageUsers(Boolean(authData.canManageUsers));
           setJwtSecretConfigured(authData.jwtSecretConfigured !== false);
@@ -293,7 +311,9 @@ export default function AdminPage() {
             setAdminsList(authData.admins);
           }
         }
-      } catch {}
+      } catch {
+        // Ignore transient auth check error
+      }
 
       try {
         const res = await fetch("/api/images?fresh=1", { cache: "no-store" });
@@ -324,7 +344,9 @@ export default function AdminPage() {
             }
             try {
               localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-            } catch {}
+            } catch {
+              // Ignore storage quota errors
+            }
             return next;
           });
         } else {
@@ -352,7 +374,9 @@ export default function AdminPage() {
       } else {
         localStorage.removeItem(PENDING_KEY);
       }
-    } catch {}
+    } catch {
+      // Ignore storage errors
+    }
   };
 
   const pushUpdatesToCloud = (
@@ -493,12 +517,17 @@ export default function AdminPage() {
     return writeChainRef.current;
   };
 
+  pushUpdatesRef.current = pushUpdatesToCloud;
+
   // Auto-retry any queued unsaved edits when browser comes back online + warn on tab close
   useEffect(() => {
     const handleOnline = () => {
       if (authToken && Object.keys(failedQueueRef.current).length > 0) {
         retryAttemptRef.current = 0;
-        pushUpdatesToCloud(failedQueueRef.current, { forceAttempt: true, notifySuccess: true });
+        pushUpdatesRef.current?.(failedQueueRef.current, {
+          forceAttempt: true,
+          notifySuccess: true,
+        });
       }
     };
     const handleBeforeUnload = (e) => {
@@ -550,7 +579,9 @@ export default function AdminPage() {
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
         window.dispatchEvent(new Event("paramount_images_updated"));
-      } catch {}
+      } catch {
+        // Ignore storage quota errors
+      }
       return next;
     });
     scheduleCloudSync(updatesObj, immediate);
@@ -931,7 +962,7 @@ export default function AdminPage() {
       const img = new Image();
       img.onload = () => {
         const canvas = document.createElement("canvas");
-        const maxDim = 480;
+        const maxDim = 360;
         let { width, height } = img;
         if (width > maxDim || height > maxDim) {
           if (width > height) {
@@ -945,7 +976,7 @@ export default function AdminPage() {
         canvas.width = width;
         canvas.height = height;
         canvas.getContext("2d").drawImage(img, 0, 0, width, height);
-        const dataUrl = canvas.toDataURL("image/jpeg", 0.68);
+        const dataUrl = canvas.toDataURL("image/jpeg", 0.6);
         handleImageChange(key, dataUrl, true);
         showToast("Image uploaded.", "success");
       };
@@ -982,7 +1013,9 @@ export default function AdminPage() {
 
     try {
       window.dispatchEvent(new Event("paramount_images_updated"));
-    } catch {}
+    } catch {
+      // Ignore event dispatch errors
+    }
 
     if (cloudConfiguredRef.current !== false) {
       // Only push keys actually edited in this session or queued from failed saves,

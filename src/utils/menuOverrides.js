@@ -6,7 +6,9 @@ export function cleanImageUrl(raw) {
       const urlObj = new URL(trimmed);
       const directImg = urlObj.searchParams.get("imgurl");
       if (directImg) return decodeURIComponent(directImg);
-    } catch {}
+    } catch {
+      // Invalid URL format
+    }
   }
   return trimmed;
 }
@@ -182,7 +184,9 @@ export function resolveMenuData(baseItems, baseCategories, overrides) {
           if (parsed && typeof parsed.name === "string" && parsed.name.trim()) {
             customCatMap.set(id, { ...parsed, id });
           }
-        } catch {}
+        } catch {
+          // Ignore malformed category JSON
+        }
       }
     } else if (k.startsWith("__item__")) {
       const id = k.slice("__item__".length);
@@ -195,7 +199,9 @@ export function resolveMenuData(baseItems, baseCategories, overrides) {
           if (parsed && typeof parsed.name === "string") {
             customItemMap.set(id, { ...parsed, id });
           }
-        } catch {}
+        } catch {
+          // Ignore malformed item JSON
+        }
       }
     }
   }

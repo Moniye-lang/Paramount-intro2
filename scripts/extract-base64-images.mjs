@@ -82,9 +82,11 @@ if (Object.keys(updates).length > 0) {
     const after = await readImagesFromMongo(cfg);
     const totalKb = (Buffer.byteLength(JSON.stringify(after)) / 1024).toFixed(1);
     console.log(`Updated ${t.label} MongoDB -> total payload now ${totalKb} KB (${Object.keys(after).length} keys)`);
-    const client = await globalThis.__paramountMongo?.clientPromise;
-    await client?.close();
-    globalThis.__paramountMongo = {};
+    for (const p of (globalThis.__paramountMongoClients || new Map()).values()) {
+      const c = await p.catch(() => null);
+      await c?.close().catch(() => {});
+    }
+    globalThis.__paramountMongoClients = new Map();
   }
 }
 
