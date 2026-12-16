@@ -12,6 +12,7 @@ import {
 
 const STORAGE_KEY = "paramount_menu_images";
 const PENDING_KEY = "paramount_pending_updates";
+const NOTIFY_KEY = "paramount_admin_notify";
 const TOKEN_KEY = "paramount_admin_jwt";
 const USER_KEY = "paramount_admin_user";
 
@@ -130,6 +131,18 @@ export default function AdminPage() {
   const [cloudBackend, setCloudBackend] = useState("");
   const [lastSavedAt, setLastSavedAt] = useState("");
   const [saveError, setSaveError] = useState("");
+  const [notifyEnabled, setNotifyEnabled] = useState(() => {
+    try {
+      return (
+        typeof window !== "undefined" &&
+        "Notification" in window &&
+        Notification.permission === "granted" &&
+        localStorage.getItem(NOTIFY_KEY) !== "off"
+      );
+    } catch {
+      return false;
+    }
+  });
   const [unsavedCount, setUnsavedCount] = useState(() => {
     try {
       const pending = JSON.parse(localStorage.getItem(PENDING_KEY) || "{}");
@@ -140,6 +153,7 @@ export default function AdminPage() {
   });
 
   const cloudConfiguredRef = useRef(null);
+  const dirtyKeysRef = useRef(new Set());
   const pendingUpdatesRef = useRef({});
   const failedQueueRef = useRef((() => {
     try {
@@ -183,6 +197,55 @@ export default function AdminPage() {
     setToast({ message, type });
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     toastTimerRef.current = setTimeout(() => setToast(null), 3500);
+  };
+
+  const sendBrowserNotification = (title, body, tag = "paramount-admin") => {
+    try {
+      if (
+        !notifyEnabled ||
+        typeof window === "undefined" ||
+        !("Notification" in window) ||
+        Notification.permission !== "granted"
+      ) {
+        return;
+      }
+      new Notification(title, { body, icon: "/logo.jpg", tag });
+    } catch {}
+  };
+
+  const handleToggleNotifications = async () => {
+    if (typeof window === "undefined" || !("Notification" in window)) {
+      showToast("Browser notifications are not supported on this device.", "error");
+      return;
+    }
+    if (notifyEnabled) {
+      setNotifyEnabled(false);
+      try { localStorage.setItem(NOTIFY_KEY, "off"); } catch {}
+      showToast("Browser alerts muted.", "info");
+      return;
+    }
+    if (Notification.permission === "denied") {
+      showToast("Notifications are blocked in your browser site settings.", "error");
+      return;
+    }
+    const perm =
+      Notification.permission === "granted"
+        ? "granted"
+        : await Notification.requestPermission();
+    if (perm === "granted") {
+      setNotifyEnabled(true);
+      try { localStorage.setItem(NOTIFY_KEY, "on"); } catch {}
+      showToast("Browser save alerts enabled.", "success");
+      try {
+        new Notification("Paramount Admin", {
+          body: "Save & database alerts are now enabled.",
+          icon: "/logo.jpg",
+          tag: "paramount-admin-enabled",
+        });
+      } catch {}
+    } else {
+      showToast("Notification permission was not granted.", "info");
+    }
   };
 
   // Close tools dropdown on outside click
@@ -245,15 +308,25 @@ export default function AdminPage() {
           cloudConfiguredRef.current = true;
           setCloudBackend(data.backend || "Cloud Sync");
           setCloudStatus("ready");
-          if (data.images && Object.keys(data.images).length > 0) {
-            setOverrides((prev) => {
-              const merged = { ...prev, ...data.images };
-              try {
-                localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
-              } catch {}
-              return merged;
-            });
-          }
+          const cloudImages =
+            data.images && typeof data.images === "object" ? data.images : {};
+          // Cloud DB is the source of truth: replace stale localStorage, keeping ONLY
+          // edits made in this active session or queued in failedQueueRef.
+          setOverrides((prev) => {
+            const next = { ...cloudImages };
+            for (const k of dirtyKeysRef.current) {
+              if (Object.prototype.hasOwnProperty.call(prev, k)) {
+                next[k] = prev[k];
+              }
+            }
+            for (const [k, v] of Object.entries(failedQueueRef.current || {})) {
+              next[k] = v;
+            }
+            try {
+              localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+            } catch {}
+            return next;
+          });
         } else {
           cloudConfiguredRef.current = false;
           setCloudStatus("unconfigured");
@@ -311,6 +384,11 @@ export default function AdminPage() {
           persistFailedQueue({ ...failedQueueRef.current, ...updates });
         }
         showToast(message, "error");
+        sendBrowserNotification(
+          "Paramount Admin — Save Failed",
+          message,
+          "paramount-save-error"
+        );
 
         // Automatic retry backoff (3s, 8s, 15s)
         const delays = [3000, 8000, 15000];
@@ -383,6 +461,9 @@ export default function AdminPage() {
 
         cloudConfiguredRef.current = true;
         retryAttemptRef.current = 0;
+        for (const k of Object.keys(combinedUpdates)) {
+          dirtyKeysRef.current.delete(k);
+        }
         persistFailedQueue({});
         setSaveError("");
         if (lastData.backend) setCloudBackend(lastData.backend);
@@ -391,10 +472,20 @@ export default function AdminPage() {
           new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
         );
         window.dispatchEvent(new Event("paramount_images_updated"));
-        showToast(
-          notifySuccess ? "All changes saved to database." : "Saved to database.",
-          "success"
-        );
+        if (lastData.warning) {
+          showToast(lastData.warning, "error");
+          sendBrowserNotification(
+            "Paramount Admin — Database Warning",
+            lastData.warning,
+            "paramount-db-warning"
+          );
+        } else {
+          const msg = notifySuccess
+            ? "All changes saved to database."
+            : "Saved to database.";
+          showToast(msg, "success");
+          sendBrowserNotification("Paramount Admin — Saved", msg, "paramount-save-ok");
+        }
       } catch {
         handleFailure("Network error while saving. Auto-retrying...");
       }
@@ -451,6 +542,9 @@ export default function AdminPage() {
   };
 
   const applyLocalOverrides = (updatesObj, immediate = false) => {
+    for (const k of Object.keys(updatesObj || {})) {
+      dirtyKeysRef.current.add(k);
+    }
     setOverrides((prev) => {
       const next = { ...prev, ...updatesObj };
       try {
@@ -910,6 +1004,11 @@ export default function AdminPage() {
   };
 
   const handleSaveAll = () => {
+    if (syncTimerRef.current) {
+      clearTimeout(syncTimerRef.current);
+      syncTimerRef.current = null;
+    }
+
     let localSaved = true;
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(overrides));
@@ -922,8 +1021,26 @@ export default function AdminPage() {
     } catch {}
 
     if (cloudConfiguredRef.current !== false) {
-      pushUpdatesToCloud(overrides, {
-        replaceAll: true,
+      // Only push keys actually edited in this session or queued from failed saves,
+      // so stale localStorage on one device never overwrites newer images from another device.
+      const toPush = {
+        ...failedQueueRef.current,
+        ...pendingUpdatesRef.current,
+      };
+      pendingUpdatesRef.current = {};
+      for (const k of dirtyKeysRef.current) {
+        if (Object.prototype.hasOwnProperty.call(overrides, k)) {
+          toPush[k] = overrides[k];
+        }
+      }
+
+      if (Object.keys(toPush).length === 0) {
+        showToast("All changes are already saved in database.", "success");
+        return;
+      }
+
+      pushUpdatesToCloud(toPush, {
+        replaceAll: false,
         notifySuccess: true,
         forceAttempt: true,
       });
@@ -1289,6 +1406,23 @@ export default function AdminPage() {
                     className="w-full text-left px-3.5 py-2 text-slate-200 hover:bg-white/5 cursor-pointer"
                   >
                     Download menuData.js
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setToolsOpen(false);
+                      handleToggleNotifications();
+                    }}
+                    className="w-full text-left px-3.5 py-2 text-slate-200 hover:bg-white/5 border-t border-white/10 flex items-center justify-between cursor-pointer"
+                  >
+                    <span>Desktop alerts</span>
+                    <span
+                      className={`text-[10px] font-semibold ${
+                        notifyEnabled ? "text-emerald-400" : "text-slate-500"
+                      }`}
+                    >
+                      {notifyEnabled ? "ON" : "OFF"}
+                    </span>
                   </button>
                   {cloudStatus === "unconfigured" && (
                     <button

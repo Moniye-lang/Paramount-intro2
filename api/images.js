@@ -78,6 +78,13 @@ export default async function handler(req, res) {
       return res
         .status(200)
         .json({ ok: true, backend: store.backend, updatedAt: Date.now() });
+      const writeInfo = await store.write(updates, isReplace);
+      return res.status(200).json({
+        ok: true,
+        backend: store.backend,
+        updatedAt: Date.now(),
+        ...(writeInfo?.warning ? { warning: writeInfo.warning } : {}),
+      });
     } catch (err) {
       return res
         .status(500)

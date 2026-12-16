@@ -61,10 +61,20 @@ async function runWriteOnAllDbs(config, fn) {
       return fn(client.db(config.dbName));
     })
   );
-  const succeeded = results.some((r) => r.status === "fulfilled");
-  if (!succeeded) {
+  const succeeded = results.filter((r) => r.status === "fulfilled").length;
+  if (succeeded === 0) {
     throw results[0]?.reason || new Error("Failed to write to MongoDB.");
   }
+  const failed = results.length - succeeded;
+  return {
+    mirrored: results.length > 1 && failed === 0,
+    warning:
+      failed > 0
+        ? results[0]?.status === "rejected"
+          ? "Primary database failed; saved to backup MongoDB."
+          : "Backup database failed; saved to primary MongoDB."
+        : null,
+  };
 }
 
 function serializeValue(v) {
@@ -101,7 +111,7 @@ export async function writeImagesToMongo(config, updates, replaceAll = false) {
     });
   }
 
-  await runWriteOnAllDbs(config, async (db) => {
+  return runWriteOnAllDbs(config, async (db) => {
     const col = db.collection(MENU_COLLECTION);
     if (replaceAll) {
       const keepKeys = ops.map((op) => op.updateOne.filter._id);
