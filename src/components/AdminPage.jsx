@@ -401,12 +401,15 @@ export default function AdminPage() {
         const entries = Object.entries(combinedUpdates);
         const MAX_CHUNK_BYTES = 1_500_000;
         const chunks = [];
+        const sentEntries = [];
+        const skippedKeys = [];
         let currentChunk = {};
         let currentBytes = 2;
 
         for (const [k, v] of entries) {
           const entryJson = JSON.stringify({ [k]: v });
           if (entryJson.length > 3_500_000) {
+            skippedKeys.push(k);
             showToast(`Skipped "${k}": image data is too large. Use an image URL instead.`, "error");
             continue;
           }
@@ -416,10 +419,21 @@ export default function AdminPage() {
             currentBytes = 2;
           }
           currentChunk[k] = v;
+          sentEntries.push([k, v]);
           currentBytes += entryJson.length;
         }
-        if (Object.keys(currentChunk).length > 0 || chunks.length === 0) {
+        if (Object.keys(currentChunk).length > 0) {
           chunks.push(currentChunk);
+        }
+
+        if (chunks.length === 0) {
+          if (skippedKeys.length > 0) {
+            setCloudStatus("error");
+            setSaveError(`Skipped ${skippedKeys.length} oversized image(s) (>3.5MB). Replace with an image URL.`);
+          } else {
+            setCloudStatus("synced");
+          }
+          return;
         }
 
         let lastData = {};
@@ -435,6 +449,7 @@ export default function AdminPage() {
           });
 
           if (res.status === 401) {
+            persistFailedQueue({ ...failedQueueRef.current, ...combinedUpdates });
             setCloudStatus("error");
             clearSession("Session expired. Please sign in again.");
             return;
@@ -442,6 +457,7 @@ export default function AdminPage() {
 
           const data = await res.json().catch(() => ({}));
           if (res.status === 503 || data.configured === false) {
+            persistFailedQueue({ ...failedQueueRef.current, ...combinedUpdates });
             cloudConfiguredRef.current = false;
             setCloudStatus("unconfigured");
             if (notifySuccess) setSetupModalOpen(true);
@@ -456,13 +472,30 @@ export default function AdminPage() {
 
         cloudConfiguredRef.current = true;
         retryAttemptRef.current = 0;
-        for (const k of Object.keys(combinedUpdates)) {
-          dirtyKeysRef.current.delete(k);
+
+        // Only clear keys that were actually sent and still match the saved value,
+        // preserving any newer edits made while the request was in flight (or oversized skipped keys).
+        const remaining = { ...failedQueueRef.current };
+        for (const [k, v] of sentEntries) {
+          if (remaining[k] === v) {
+            delete remaining[k];
+          }
         }
-        persistFailedQueue({});
-        setSaveError("");
+        persistFailedQueue(remaining);
+        for (const [k] of sentEntries) {
+          if (!Object.prototype.hasOwnProperty.call(remaining, k)) {
+            dirtyKeysRef.current.delete(k);
+          }
+        }
+
         if (lastData.backend) setCloudBackend(lastData.backend);
-        setCloudStatus("synced");
+        if (skippedKeys.length > 0) {
+          setCloudStatus("error");
+          setSaveError(`Saved other changes, but skipped ${skippedKeys.length} oversized image(s).`);
+        } else {
+          setSaveError("");
+          setCloudStatus(Object.keys(remaining).length > 0 ? "saving" : "synced");
+        }
         setLastSavedAt(
           new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
         );
@@ -474,7 +507,7 @@ export default function AdminPage() {
             lastData.warning,
             "paramount-db-warning"
           );
-        } else {
+        } else if (skippedKeys.length === 0) {
           const msg = notifySuccess
             ? "All changes saved to database."
             : "Saved to database.";
@@ -502,7 +535,11 @@ export default function AdminPage() {
       }
     };
     const handleBeforeUnload = (e) => {
-      if (cloudStatus === "saving" || Object.keys(failedQueueRef.current).length > 0) {
+      if (
+        cloudStatus === "saving" ||
+        Object.keys(failedQueueRef.current).length > 0 ||
+        Object.keys(pendingUpdatesRef.current).length > 0
+      ) {
         e.preventDefault();
         e.returnValue = "";
       }
@@ -545,16 +582,25 @@ export default function AdminPage() {
     for (const k of Object.keys(updatesObj || {})) {
       dirtyKeysRef.current.add(k);
     }
+    // Persist edit to durable pending queue immediately so reloads or tab closes
+    // inside the debounce window never lose changes.
+    persistFailedQueue({ ...failedQueueRef.current, ...updatesObj });
     setOverrides((prev) => {
       const next = { ...prev, ...updatesObj };
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-        window.dispatchEvent(new Event("paramount_images_updated"));
       } catch {
         // Ignore storage quota errors
       }
       return next;
     });
+    if (cloudConfiguredRef.current === false) {
+      try {
+        window.dispatchEvent(new Event("paramount_images_updated"));
+      } catch {
+        // Ignore event dispatch errors
+      }
+    }
     scheduleCloudSync(updatesObj, immediate);
   };
 
@@ -1065,11 +1111,6 @@ export default function AdminPage() {
     }
   };
 
-  const customCategoriesList = useMemo(
-    () => activeCategories.filter((c) => customCategoryIds.has(c.id)),
-    [activeCategories, customCategoryIds]
-  );
-
   // Merge all items cleanly for display and counting
   const mergedItems = useMemo(() => {
     return resolvedItems.map(({ base, merged }) => {
@@ -1083,10 +1124,10 @@ export default function AdminPage() {
           (merged.priceRange || "") !== (base.priceRange || "") ||
           (merged.image || "") !== (base.image || "") ||
           (merged.image2 || "") !== (base.image2 || ""));
-      const group = getCategoryGroup(merged.category, customCategoriesList);
+      const group = getCategoryGroup(merged.category, activeCategories);
       return { base, merged, isModified, isCustom, group };
     });
-  }, [resolvedItems, customItemIds, customCategoriesList]);
+  }, [resolvedItems, customItemIds, activeCategories]);
 
   const counts = useMemo(() => {
     let withImage = 0;
@@ -1115,9 +1156,9 @@ export default function AdminPage() {
   const visibleSubCategories = useMemo(() => {
     if (mainGroup === "all") return activeCategories;
     return activeCategories.filter(
-      (c) => c.id === "all" || getCategoryGroup(c.id, customCategoriesList) === mainGroup
+      (c) => c.id === "all" || getCategoryGroup(c, activeCategories) === mainGroup
     );
-  }, [activeCategories, mainGroup, customCategoriesList]);
+  }, [activeCategories, mainGroup]);
 
   useEffect(() => {
     if (
@@ -1132,7 +1173,7 @@ export default function AdminPage() {
     const q = searchQuery.toLowerCase().trim();
     const source = filterMode === "removed" ? deletedItems : mergedItems;
     return source.filter(({ base, merged, group }) => {
-      const itemGroup = group || getCategoryGroup(merged.category, customCategoriesList);
+      const itemGroup = group || getCategoryGroup(merged.category, activeCategories);
       if (mainGroup !== "all" && itemGroup !== mainGroup) {
         return false;
       }
@@ -1157,7 +1198,7 @@ export default function AdminPage() {
       }
       return true;
     });
-  }, [mergedItems, deletedItems, mainGroup, selectedCategory, filterMode, searchQuery, customCategoriesList]);
+  }, [mergedItems, deletedItems, mainGroup, selectedCategory, filterMode, searchQuery, activeCategories]);
 
   // Lock screen
   if (!isAuthenticated) {
@@ -1241,13 +1282,12 @@ export default function AdminPage() {
       {/* Subtle Toast */}
       {toast && (
         <div
-          className={`fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-xl shadow-xl border text-xs font-medium flex items-center gap-3 ${
-            toast.type === "error"
+          className={`fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-xl shadow-xl border text-xs font-medium flex items-center gap-3 ${toast.type === "error"
               ? "bg-[#1F1215] border-red-500/40 text-red-200"
               : toast.type === "info"
-              ? "bg-[#141A26] border-slate-600 text-slate-200"
-              : "bg-[#0F1E17] border-emerald-500/40 text-emerald-200"
-          }`}
+                ? "bg-[#141A26] border-slate-600 text-slate-200"
+                : "bg-[#0F1E17] border-emerald-500/40 text-emerald-200"
+            }`}
         >
           <span>{toast.message}</span>
           <button
@@ -1385,9 +1425,8 @@ export default function AdminPage() {
                   >
                     <span>Desktop alerts</span>
                     <span
-                      className={`text-[10px] font-semibold ${
-                        notifyEnabled ? "text-emerald-400" : "text-slate-500"
-                      }`}
+                      className={`text-[10px] font-semibold ${notifyEnabled ? "text-emerald-400" : "text-slate-500"
+                        }`}
                     >
                       {notifyEnabled ? "ON" : "OFF"}
                     </span>
@@ -1430,7 +1469,7 @@ export default function AdminPage() {
       </header>
 
       {/* Fail-safe Unsaved Changes Banner */}
-      {(cloudStatus === "error" || unsavedCount > 0) && (
+      {(cloudStatus === "error" || (unsavedCount > 0 && cloudStatus !== "saving")) && (
         <div className="bg-[#231417] border-b border-red-500/35">
           <div className="max-w-6xl mx-auto px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
             <div className="text-red-200">
@@ -1506,11 +1545,10 @@ export default function AdminPage() {
                       key={tab.key}
                       type="button"
                       onClick={() => setFilterMode(tab.key)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                        active
+                      className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${active
                           ? "bg-[#DFB76C] text-black font-semibold"
                           : "text-slate-400 hover:text-white"
-                      }`}
+                        }`}
                     >
                       {tab.label} <span className="opacity-70">({tab.count})</span>
                     </button>
@@ -1552,11 +1590,10 @@ export default function AdminPage() {
                   key={grp.key}
                   type="button"
                   onClick={() => setMainGroup(grp.key)}
-                  className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-colors border cursor-pointer ${
-                    active
+                  className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-colors border cursor-pointer ${active
                       ? "bg-[#DFB76C] border-[#DFB76C] text-black"
                       : "bg-[#08090C] border-white/10 text-slate-300 hover:text-white hover:border-white/20"
-                  }`}
+                    }`}
                 >
                   {grp.label} <span className="opacity-75">({grp.count})</span>
                 </button>
@@ -1573,11 +1610,10 @@ export default function AdminPage() {
                   key={cat.id}
                   type="button"
                   onClick={() => setSelectedCategory(cat.id)}
-                  className={`px-3 py-1 rounded-full text-xs font-medium whitespace-nowrap transition-colors border shrink-0 cursor-pointer ${
-                    isSelected
+                  className={`px-3 py-1 rounded-full text-xs font-medium whitespace-nowrap transition-colors border shrink-0 cursor-pointer ${isSelected
                       ? "bg-[#DFB76C]/15 border-[#DFB76C]/60 text-[#DFB76C]"
                       : "bg-[#08090C] border-white/10 text-slate-400 hover:text-white hover:border-white/20"
-                  }`}
+                    }`}
                 >
                   {cat.name}
                 </button>
@@ -1721,11 +1757,10 @@ export default function AdminPage() {
                 {/* Preview + Name & Price Inputs */}
                 <div className="flex items-start gap-3.5">
                   <div
-                    className={`relative w-20 h-20 sm:w-24 sm:h-24 rounded-xl overflow-hidden shrink-0 border ${
-                      hasUrl1 || hasUrl2
+                    className={`relative w-20 h-20 sm:w-24 sm:h-24 rounded-xl overflow-hidden shrink-0 border ${hasUrl1 || hasUrl2
                         ? "border-[#DFB76C]/35"
                         : "border-white/10 bg-[#08090C]"
-                    }`}
+                      }`}
                   >
                     {isDual ? (
                       <div className="flex w-full h-full divide-x divide-[#DFB76C]/35">
@@ -2600,7 +2635,9 @@ export default function AdminPage() {
                               onClick={() => handleDeleteCategory(cat)}
                               className="px-2.5 py-1 rounded bg-red-500/20 border border-red-500/40 text-red-300 hover:bg-red-500/30 text-[11px] font-medium cursor-pointer"
                             >
-                              Confirm
+                              {itemCount > 0
+                                ? `Hide ${itemCount} ${itemCount === 1 ? "dish" : "dishes"}`
+                                : "Confirm"}
                             </button>
                             <button
                               type="button"
