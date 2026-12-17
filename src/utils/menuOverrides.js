@@ -22,8 +22,9 @@ export const DRINK_CATEGORY_IDS = new Set([
   "shots",
 ]);
 
-const DRINK_NAME_REGEX =
-  /\b(drink|drinks|beer|beers|wine|wines|sparkling|champagne|liquor|liquer|liquers|liqueur|liqueurs|whiskey|whisky|vodka|gin|rum|tequila|brandy|cognac|cocktail|cocktails|mocktail|mocktails|shot|shots|smoothie|smoothies|milkshake|milkshakes|juice|juices|soda|mixer|mixers|syrup|syrups|garnish|beverage|beverages|spirit|spirits|bitters|stout)\b/i;
+// Whole-label match only (avoids false positives like "Chicken in Wine Sauce" or "Shot Caller Wings")
+const DRINK_CATEGORY_LABEL_REGEX =
+  /^(drinks?|beers?|wines?( & sparkling)?|sparkling|champagnes?|liquors?|liquers?|liqueurs?|whiskeys?|whiskys?|vodkas?|gins?|rums?|tequilas?|brandy|cognac( \/ brandy)?|cocktails?|mocktails?|shots?|smoothies?( & fresh juices)?|milkshakes?|fresh juices?|soft drinks?( & juices)?|sodas?|mixers?|syrups?|garnish|beverages?|spirits?)$/i;
 
 export function getCategoryGroup(catOrId, categoriesList = []) {
   if (!catOrId) return "dishes";
@@ -32,11 +33,17 @@ export function getCategoryGroup(catOrId, categoriesList = []) {
       ? catOrId
       : categoriesList.find((c) => c && c.id === catOrId) || { id: catOrId, name: "" };
 
-  const id = String(catObj.id || "").toLowerCase();
+  // Explicit group is authoritative when provided
+  if (catObj.group === "drinks" || catObj.group === "dishes") {
+    return catObj.group;
+  }
+
+  const id = String(catObj.id || "").trim().toLowerCase();
+  const name = String(catObj.name || "").trim();
   if (DRINK_CATEGORY_IDS.has(id)) return "drinks";
-  if (catObj.group === "drinks") return "drinks";
-  if (catObj.group === "dishes") return "dishes";
-  if (DRINK_NAME_REGEX.test(`${id} ${catObj.name || ""}`)) return "drinks";
+  if (DRINK_CATEGORY_LABEL_REGEX.test(name) || DRINK_CATEGORY_LABEL_REGEX.test(id)) {
+    return "drinks";
+  }
   return "dishes";
 }
 
@@ -46,10 +53,11 @@ export function cleanImageUrl(raw) {
   if (trimmed.includes("google.com/imgres") || trimmed.includes("google.com/url")) {
     try {
       const urlObj = new URL(trimmed);
+      // URLSearchParams.get() already percent-decodes once; do not double-decode
       const directImg = urlObj.searchParams.get("imgurl");
-      if (directImg) return decodeURIComponent(directImg);
+      if (directImg) return directImg.trim();
     } catch {
-      // Invalid URL format
+      // Invalid URL format; fall through to trimmed string
     }
   }
   return trimmed;
@@ -67,12 +75,13 @@ export function parseJsonArray(raw) {
 }
 
 export function slugifyCategoryId(name, existingIds = new Set()) {
+  // Slice BEFORE trimming trailing hyphens so a truncated slug never ends with "-"
   const base =
     String(name || "")
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-+|-+$/g, "")
-      .slice(0, 32) || "category";
+      .slice(0, 32)
+      .replace(/^-+|-+$/g, "") || "category";
 
   if (!existingIds.has(base) && base !== "all") return base;
   let counter = 2;
@@ -96,6 +105,23 @@ export function createDishId(categoryId, existingIds = new Set()) {
     candidate = `${prefix}-${stamp}${rand}`;
   } while (existingIds.has(candidate));
   return candidate;
+}
+
+function parseOverridePrice(raw) {
+  if (raw === "" || raw === null || raw === undefined) {
+    return { valid: true, value: null };
+  }
+  if (typeof raw === "boolean") {
+    return { valid: false, value: null };
+  }
+  if (typeof raw === "string" && !raw.trim()) {
+    return { valid: true, value: null };
+  }
+  const num = Number(raw);
+  if (Number.isFinite(num) && num >= 0) {
+    return { valid: true, value: num };
+  }
+  return { valid: false, value: null };
 }
 
 export function applyOverridesToItem(item, overrides) {
@@ -145,18 +171,21 @@ export function applyOverridesToItem(item, overrides) {
       ? custom.category
       : item.category;
 
+  // Validate price overrides strictly so invalid values (e.g. "abc", -5, true) never
+  // corrupt prices or shadow a valid fallback value.
   const priceKey = `${item.id}__price`;
   let price = item.price;
+  let priceApplied = false;
   if (hasOwn(priceKey)) {
-    const raw = overrides[priceKey];
-    if (raw === "" || raw === null || raw === undefined) {
-      price = null;
-    } else {
-      const num = Number(raw);
-      if (Number.isFinite(num) && num >= 0) price = num;
+    const parsed = parseOverridePrice(overrides[priceKey]);
+    if (parsed.valid) {
+      price = parsed.value;
+      priceApplied = true;
     }
-  } else if (typeof custom === "object" && custom !== null && custom.price !== undefined) {
-    price = custom.price;
+  }
+  if (!priceApplied && typeof custom === "object" && custom !== null && custom.price !== undefined) {
+    const parsed = parseOverridePrice(custom.price);
+    if (parsed.valid) price = parsed.value;
   }
 
   const rangeKey = `${item.id}__priceRange`;
@@ -168,16 +197,47 @@ export function applyOverridesToItem(item, overrides) {
     priceRange = String(custom.priceRange || "").trim() || undefined;
   }
 
-  return {
+  const result = {
     ...item,
     category,
     name,
     description,
     price,
-    ...(priceRange ? { priceRange } : { priceRange: undefined }),
     image,
     image2,
   };
+  if (priceRange) {
+    result.priceRange = priceRange;
+  } else {
+    delete result.priceRange;
+  }
+  return result;
+}
+
+function orderMenuCategories(categories) {
+  const existingAll = categories.find((c) => c.id === "all");
+  const allCat = existingAll || { id: "all", name: "Full Menu" };
+
+  const foodCats = categories.filter(
+    (c) => c.id !== "all" && getCategoryGroup(c) === "dishes"
+  );
+  const drinkCats = categories.filter(
+    (c) => c.id !== "all" && getCategoryGroup(c) === "drinks"
+  );
+
+  // Place both "soup" and "soups" directly after "swallow" when "swallow" is present
+  if (foodCats.some((c) => c.id === "swallow")) {
+    const soupIds = new Set(["soup", "soups"]);
+    const soupCats = foodCats.filter((c) => soupIds.has(c.id));
+    if (soupCats.length > 0) {
+      const withoutSoups = foodCats.filter((c) => !soupIds.has(c.id));
+      const swallowIdx = withoutSoups.findIndex((c) => c.id === "swallow");
+      withoutSoups.splice(swallowIdx + 1, 0, ...soupCats);
+      return [allCat, ...withoutSoups, ...drinkCats];
+    }
+  }
+
+  return [allCat, ...foodCats, ...drinkCats];
 }
 
 export function resolveMenuData(baseItems, baseCategories, overrides) {
@@ -265,9 +325,13 @@ export function resolveMenuData(baseItems, baseCategories, overrides) {
 
   const customCategoryIds = new Set();
   for (const cat of customCatMap.values()) {
-    customCategoryIds.add(cat.id);
-    if (seenCatIds.has(cat.id) || deletedCatIds.has(cat.id)) continue;
+    if (seenCatIds.has(cat.id)) continue;
     seenCatIds.add(cat.id);
+    customCategoryIds.add(cat.id);
+    if (deletedCatIds.has(cat.id)) {
+      deletedCategories.push(cat);
+      continue;
+    }
     categories.push({
       id: cat.id,
       name: cat.name.trim(),
@@ -280,24 +344,22 @@ export function resolveMenuData(baseItems, baseCategories, overrides) {
 
   // 3. Merge items without duplicate IDs
   const seenItemIds = new Set();
-  const baseItemIds = new Set();
   const customItemIds = new Set();
   const combinedRaw = [];
 
   for (const item of baseItems) {
     if (!item || !item.id || seenItemIds.has(item.id)) continue;
     seenItemIds.add(item.id);
-    baseItemIds.add(item.id);
     combinedRaw.push(item);
   }
 
   for (const item of customItemMap.values()) {
-    customItemIds.add(item.id);
     if (seenItemIds.has(item.id)) continue;
     seenItemIds.add(item.id);
+    customItemIds.add(item.id);
     combinedRaw.push({
       id: item.id,
-      category: item.category || "starters",
+      category: item.category || "",
       name: item.name,
       image: item.image || "",
       image2: item.image2 || "",
@@ -317,20 +379,23 @@ export function resolveMenuData(baseItems, baseCategories, overrides) {
       deletedItems.push({ base: rawItem, merged });
       continue;
     }
-    if (deletedCatIds.has(merged.category)) {
+    // Items in an explicitly deleted category are hidden until that category is restored
+    if (merged.category && deletedCatIds.has(merged.category)) {
       continue;
     }
-    // Never silently drop a non-deleted item if its category ID was renamed/orphaned
-    if (!activeCatIdSet.has(merged.category)) {
+    // Keep active items with missing or renamed categories visible (defaulting to a neutral Dishes category)
+    if (!merged.category || !activeCatIdSet.has(merged.category)) {
       if (merged.category === "others" && activeCatIdSet.has("other-drinks")) {
         merged.category = "other-drinks";
       } else {
-        const fallbackLabel = String(merged.category || "Other")
-          .replace(/[-_]+/g, " ")
-          .replace(/\b\w/g, (ch) => ch.toUpperCase());
-        const fallbackId = merged.category || "other-drinks";
+        const fallbackId = merged.category || "uncategorized";
+        const fallbackLabel = merged.category
+          ? String(merged.category)
+              .replace(/[-_]+/g, " ")
+              .replace(/\b\w/g, (ch) => ch.toUpperCase())
+          : "Uncategorized";
         if (!activeCatIdSet.has(fallbackId)) {
-          categories.push({ id: fallbackId, name: fallbackLabel });
+          categories.push({ id: fallbackId, name: fallbackLabel, group: "dishes" });
           activeCatIdSet.add(fallbackId);
         }
         merged.category = fallbackId;
@@ -339,27 +404,8 @@ export function resolveMenuData(baseItems, baseCategories, overrides) {
     items.push({ base: rawItem, merged });
   }
 
-  // Sort categories so "Full Menu" is first, followed by ALL food categories together,
-  // then ALL drink categories together (preserving relative order within each group).
-  const allCat = categories.filter((c) => c.id === "all");
-  const foodCats = categories.filter(
-    (c) => c.id !== "all" && getCategoryGroup(c) === "dishes"
-  );
-  // Keep custom "soup" category positioned directly after "swallow" (alongside "soups")
-  const soupIdx = foodCats.findIndex((c) => c.id === "soup");
-  const swallowIdx = foodCats.findIndex((c) => c.id === "swallow");
-  if (soupIdx !== -1 && swallowIdx !== -1) {
-    const [soupCat] = foodCats.splice(soupIdx, 1);
-    const newSwallowIdx = foodCats.findIndex((c) => c.id === "swallow");
-    foodCats.splice(newSwallowIdx + 1, 0, soupCat);
-  }
-  const drinkCats = categories.filter(
-    (c) => c.id !== "all" && getCategoryGroup(c) === "drinks"
-  );
-  const orderedCategories = [...allCat, ...foodCats, ...drinkCats];
-
   return {
-    categories: orderedCategories,
+    categories: orderMenuCategories(categories),
     items,
     deletedItems,
     deletedCategories,
@@ -375,13 +421,7 @@ export function buildMenuDataSource(items, categories, overrides) {
     overrides
   );
 
-  const cleanedItems = resolvedItems.map(({ merged }) => {
-    if (!merged.priceRange) {
-      const { priceRange: _removed, ...rest } = merged;
-      return rest;
-    }
-    return merged;
-  });
+  const cleanedItems = resolvedItems.map(({ merged }) => merged);
 
   return `// Paramount Place Official Dining & Lounge Menu\n// Generated via Paramount Menu Admin\n\nexport const CATEGORIES = ${JSON.stringify(
     resolvedCategories,
