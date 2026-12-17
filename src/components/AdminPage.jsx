@@ -3,6 +3,7 @@ import { MENU_ITEMS, CATEGORIES } from "../data/menuData";
 import { SearchIcon, CloseIcon } from "./Icons";
 import {
   cleanImageUrl,
+  parseJsonArray,
   getCategoryGroup,
   slugifyCategoryId,
   createDishId,
@@ -2641,7 +2642,7 @@ export default function AdminPage() {
                   </p>
                 </div>
                 <div className="flex items-center gap-2.5 shrink-0">
-                  {overrides.__category_order && (
+                  {parseJsonArray(overrides.__category_order).length > 0 && (
                     <button
                       type="button"
                       onClick={handleResetCategoryOrder}
@@ -2671,17 +2672,33 @@ export default function AdminPage() {
                       <div
                         key={cat.id}
                         draggable
-                        onDragStart={() => setDraggedCatId(cat.id)}
+                        onDragStart={(e) => {
+                          if (e.target.closest("button")) {
+                            e.preventDefault();
+                            return;
+                          }
+                          e.dataTransfer.effectAllowed = "move";
+                          e.dataTransfer.setData("text/plain", cat.id);
+                          setDraggedCatId(cat.id);
+                        }}
                         onDragOver={(e) => {
                           e.preventDefault();
+                          e.dataTransfer.dropEffect = "move";
                           if (dragOverCatId !== cat.id) setDragOverCatId(cat.id);
                         }}
-                        onDragLeave={() => {
-                          if (dragOverCatId === cat.id) setDragOverCatId(null);
+                        onDragLeave={(e) => {
+                          if (
+                            !e.currentTarget.contains(e.relatedTarget) &&
+                            dragOverCatId === cat.id
+                          ) {
+                            setDragOverCatId(null);
+                          }
                         }}
                         onDrop={(e) => {
                           e.preventDefault();
-                          handleDropCategory(draggedCatId, cat.id);
+                          const sourceId =
+                            draggedCatId || e.dataTransfer.getData("text/plain");
+                          handleDropCategory(sourceId, cat.id);
                         }}
                         onDragEnd={() => {
                           setDraggedCatId(null);

@@ -441,7 +441,8 @@ export function resolveMenuData(baseItems, baseCategories, overrides) {
             .replace(/\b\w/g, (ch) => ch.toUpperCase())
           : "Uncategorized";
         if (!activeCatIdSet.has(fallbackId)) {
-          categories.push({ id: fallbackId, name: fallbackLabel, group: "dishes" });
+          const fallbackGroup = catGroupOverrides.get(fallbackId) || "dishes";
+          categories.push({ id: fallbackId, name: fallbackLabel, group: fallbackGroup });
           activeCatIdSet.add(fallbackId);
         }
         merged.category = fallbackId;
