@@ -152,24 +152,24 @@ export function applyOverridesToItem(item, overrides) {
     hasOwn(nameKey) && typeof overrides[nameKey] === "string" && overrides[nameKey].trim()
       ? overrides[nameKey]
       : typeof custom === "object" && custom?.name
-      ? custom.name
-      : item.name;
+        ? custom.name
+        : item.name;
 
   const descKey = `${item.id}__description`;
   const description =
     hasOwn(descKey) && typeof overrides[descKey] === "string"
       ? overrides[descKey]
       : typeof custom === "object" && custom?.description !== undefined
-      ? custom.description
-      : item.description || "";
+        ? custom.description
+        : item.description || "";
 
   const catKey = `${item.id}__category`;
   const category =
     hasOwn(catKey) && typeof overrides[catKey] === "string" && overrides[catKey].trim()
       ? overrides[catKey].trim()
       : typeof custom === "object" && custom?.category
-      ? custom.category
-      : item.category;
+        ? custom.category
+        : item.category;
 
   // Validate price overrides strictly so invalid values (e.g. "abc", -5, true) never
   // corrupt prices or shadow a valid fallback value.
@@ -214,7 +214,7 @@ export function applyOverridesToItem(item, overrides) {
   return result;
 }
 
-function orderMenuCategories(categories) {
+function orderMenuCategories(categories, customOrder = []) {
   const existingAll = categories.find((c) => c.id === "all");
   const allCat = existingAll || { id: "all", name: "Full Menu" };
 
@@ -225,6 +225,7 @@ function orderMenuCategories(categories) {
     (c) => c.id !== "all" && getCategoryGroup(c) === "drinks"
   );
 
+  let defaultFood = foodCats;
   // Place both "soup" and "soups" directly after "swallow" when "swallow" is present
   if (foodCats.some((c) => c.id === "swallow")) {
     const soupIds = new Set(["soup", "soups"]);
@@ -233,11 +234,47 @@ function orderMenuCategories(categories) {
       const withoutSoups = foodCats.filter((c) => !soupIds.has(c.id));
       const swallowIdx = withoutSoups.findIndex((c) => c.id === "swallow");
       withoutSoups.splice(swallowIdx + 1, 0, ...soupCats);
-      return [allCat, ...withoutSoups, ...drinkCats];
+      defaultFood = withoutSoups;
     }
   }
 
-  return [allCat, ...foodCats, ...drinkCats];
+  const defaultOrdered = [...defaultFood, ...drinkCats];
+
+  if (!Array.isArray(customOrder) || customOrder.length === 0) {
+    return [allCat, ...defaultOrdered];
+  }
+
+  const byId = new Map(defaultOrdered.map((c) => [c.id, c]));
+  const used = new Set();
+  const ordered = [];
+
+  for (const rawId of customOrder) {
+    const id = typeof rawId === "string" ? rawId.trim() : "";
+    if (!id || id === "all" || used.has(id) || !byId.has(id)) continue;
+    used.add(id);
+    ordered.push(byId.get(id));
+  }
+
+  // Append any categories not yet in customOrder cleanly (food after last food, drinks at end)
+  const remaining = defaultOrdered.filter((c) => !used.has(c.id));
+  for (const cat of remaining) {
+    if (getCategoryGroup(cat) === "dishes") {
+      let lastFoodIdx = -1;
+      for (let i = ordered.length - 1; i >= 0; i--) {
+        if (getCategoryGroup(ordered[i]) === "dishes") {
+          lastFoodIdx = i;
+          break;
+        }
+      }
+      if (lastFoodIdx !== -1) {
+        ordered.splice(lastFoodIdx + 1, 0, cat);
+        continue;
+      }
+    }
+    ordered.push(cat);
+  }
+
+  return [allCat, ...ordered];
 }
 
 export function resolveMenuData(baseItems, baseCategories, overrides) {
@@ -264,8 +301,14 @@ export function resolveMenuData(baseItems, baseCategories, overrides) {
   }
 
   // Apply atomic per-entity keys (concurrent-safe across multiple devices/tabs)
+  const catGroupOverrides = new Map();
   for (const [k, v] of Object.entries(safeOverrides)) {
-    if (k.startsWith("__del_item__")) {
+    if (k.startsWith("__cat_group__")) {
+      const id = k.slice("__cat_group__".length);
+      if (id && (v === "dishes" || v === "drinks")) {
+        catGroupOverrides.set(id, v);
+      }
+    } else if (k.startsWith("__del_item__")) {
       const id = k.slice("__del_item__".length);
       if (!id) continue;
       if (v === "1" || v === true) deletedItemIds.add(id);
@@ -320,7 +363,8 @@ export function resolveMenuData(baseItems, baseCategories, overrides) {
       deletedCategories.push(cat);
       continue;
     }
-    categories.push(cat);
+    const groupOverride = catGroupOverrides.get(cat.id);
+    categories.push(groupOverride ? { ...cat, group: groupOverride } : cat);
   }
 
   const customCategoryIds = new Set();
@@ -332,10 +376,12 @@ export function resolveMenuData(baseItems, baseCategories, overrides) {
       deletedCategories.push(cat);
       continue;
     }
+    const groupOverride = catGroupOverrides.get(cat.id);
+    const effectiveGroup = groupOverride || cat.group;
     categories.push({
       id: cat.id,
       name: cat.name.trim(),
-      ...(cat.group ? { group: cat.group } : {}),
+      ...(effectiveGroup ? { group: effectiveGroup } : {}),
       ...(cat.note ? { note: String(cat.note).trim() } : {}),
     });
   }
@@ -391,8 +437,8 @@ export function resolveMenuData(baseItems, baseCategories, overrides) {
         const fallbackId = merged.category || "uncategorized";
         const fallbackLabel = merged.category
           ? String(merged.category)
-              .replace(/[-_]+/g, " ")
-              .replace(/\b\w/g, (ch) => ch.toUpperCase())
+            .replace(/[-_]+/g, " ")
+            .replace(/\b\w/g, (ch) => ch.toUpperCase())
           : "Uncategorized";
         if (!activeCatIdSet.has(fallbackId)) {
           categories.push({ id: fallbackId, name: fallbackLabel, group: "dishes" });
@@ -404,8 +450,10 @@ export function resolveMenuData(baseItems, baseCategories, overrides) {
     items.push({ base: rawItem, merged });
   }
 
+  const customOrder = parseJsonArray(safeOverrides.__category_order);
+
   return {
-    categories: orderMenuCategories(categories),
+    categories: orderMenuCategories(categories, customOrder),
     items,
     deletedItems,
     deletedCategories,

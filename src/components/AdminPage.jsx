@@ -96,6 +96,8 @@ export default function AdminPage() {
   const [newCatNote, setNewCatNote] = useState("");
   const [newCatGroup, setNewCatGroup] = useState("dishes");
   const [confirmDeleteCatId, setConfirmDeleteCatId] = useState(null);
+  const [draggedCatId, setDraggedCatId] = useState(null);
+  const [dragOverCatId, setDragOverCatId] = useState(null);
 
   const [cloudStatus, setCloudStatus] = useState("checking"); // "checking" | "ready" | "unconfigured" | "saving" | "synced" | "error"
   const [cloudBackend, setCloudBackend] = useState("");
@@ -964,6 +966,47 @@ export default function AdminPage() {
   const handleRestoreCategory = (catId) => {
     applyLocalOverrides({ [`__del_cat__${catId}`]: "" }, true);
     showToast("Category restored.", "success");
+  };
+
+  const handleMoveCategory = (catId, direction) => {
+    const orderedIds = activeCategories
+      .filter((c) => c.id !== "all")
+      .map((c) => c.id);
+    const idx = orderedIds.indexOf(catId);
+    const targetIdx = idx + direction;
+    if (idx === -1 || targetIdx < 0 || targetIdx >= orderedIds.length) return;
+    const next = [...orderedIds];
+    const [moved] = next.splice(idx, 1);
+    next.splice(targetIdx, 0, moved);
+    applyLocalOverrides({ __category_order: JSON.stringify(next) }, true);
+  };
+
+  const handleDropCategory = (sourceId, targetId) => {
+    setDraggedCatId(null);
+    setDragOverCatId(null);
+    if (!sourceId || !targetId || sourceId === targetId) return;
+    const orderedIds = activeCategories
+      .filter((c) => c.id !== "all")
+      .map((c) => c.id);
+    const fromIdx = orderedIds.indexOf(sourceId);
+    const toIdx = orderedIds.indexOf(targetId);
+    if (fromIdx === -1 || toIdx === -1) return;
+    const next = [...orderedIds];
+    const [moved] = next.splice(fromIdx, 1);
+    next.splice(toIdx, 0, moved);
+    applyLocalOverrides({ __category_order: JSON.stringify(next) }, true);
+  };
+
+  const handleToggleCategoryGroup = (cat) => {
+    const currentGroup = getCategoryGroup(cat, activeCategories);
+    const nextGroup = currentGroup === "drinks" ? "dishes" : "drinks";
+    applyLocalOverrides({ [`__cat_group__${cat.id}`]: nextGroup }, true);
+    showToast(`Moved "${cat.name}" to ${nextGroup === "drinks" ? "Drinks" : "Dishes"}.`, "info");
+  };
+
+  const handleResetCategoryOrder = () => {
+    applyLocalOverrides({ __category_order: "" }, true);
+    showToast("Reset tab & section order to default.", "info");
   };
 
   // File upload compression -> base64
@@ -2590,42 +2633,118 @@ export default function AdminPage() {
 
             {/* Active Categories */}
             <div className="p-4 rounded-xl bg-[#08090C] border border-white/10 space-y-2.5">
-              <div className="flex items-center justify-between">
-                <p className="font-semibold text-white">Active Categories</p>
-                <span className="text-[11px] text-slate-500">
-                  {Math.max(0, activeCategories.length - 1)} total
-                </span>
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <p className="font-semibold text-white">Active Categories &amp; Order</p>
+                  <p className="text-[11px] text-slate-500">
+                    Drag or use arrows to reorder tabs &amp; menu sections
+                  </p>
+                </div>
+                <div className="flex items-center gap-2.5 shrink-0">
+                  {overrides.__category_order && (
+                    <button
+                      type="button"
+                      onClick={handleResetCategoryOrder}
+                      className="text-[11px] text-[#DFB76C] hover:underline cursor-pointer"
+                    >
+                      Reset Order
+                    </button>
+                  )}
+                  <span className="text-[11px] text-slate-500">
+                    {Math.max(0, activeCategories.length - 1)} total
+                  </span>
+                </div>
               </div>
-              <div className="divide-y divide-white/5 max-h-64 overflow-y-auto pr-1">
+              <div className="divide-y divide-white/5 max-h-72 overflow-y-auto pr-1">
                 {activeCategories
                   .filter((c) => c.id !== "all")
-                  .map((cat) => {
+                  .map((cat, idx, arr) => {
                     const itemCount = mergedItems.filter(
                       ({ merged }) => merged.category === cat.id
                     ).length;
                     const isCustom = customCategoryIds.has(cat.id);
                     const isConfirming = confirmDeleteCatId === cat.id;
+                    const catGroup = getCategoryGroup(cat, activeCategories);
+                    const isDragOver = dragOverCatId === cat.id && draggedCatId !== cat.id;
 
                     return (
                       <div
                         key={cat.id}
-                        className="py-2.5 flex items-center justify-between gap-3"
+                        draggable
+                        onDragStart={() => setDraggedCatId(cat.id)}
+                        onDragOver={(e) => {
+                          e.preventDefault();
+                          if (dragOverCatId !== cat.id) setDragOverCatId(cat.id);
+                        }}
+                        onDragLeave={() => {
+                          if (dragOverCatId === cat.id) setDragOverCatId(null);
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          handleDropCategory(draggedCatId, cat.id);
+                        }}
+                        onDragEnd={() => {
+                          setDraggedCatId(null);
+                          setDragOverCatId(null);
+                        }}
+                        className={`py-2.5 flex items-center justify-between gap-2 transition-colors ${
+                          isDragOver
+                            ? "border-t-2 border-t-[#DFB76C] bg-[#DFB76C]/5"
+                            : ""
+                        } ${draggedCatId === cat.id ? "opacity-45" : ""}`}
                       >
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <span className="text-slate-200 font-medium truncate">
-                              {cat.name}
-                            </span>
-                            {isCustom && (
-                              <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-[10px]">
-                                Added
-                              </span>
-                            )}
+                        <div className="flex items-center gap-2 min-w-0">
+                          <div className="flex flex-col gap-0.5 shrink-0">
+                            <button
+                              type="button"
+                              disabled={idx === 0}
+                              onClick={() => handleMoveCategory(cat.id, -1)}
+                              title="Move up"
+                              aria-label={`Move ${cat.name} up`}
+                              className="w-5 h-4 flex items-center justify-center rounded bg-[#141720] hover:bg-[#1E222E] disabled:opacity-25 text-slate-300 text-[10px] leading-none cursor-pointer disabled:cursor-default"
+                            >
+                              &#9650;
+                            </button>
+                            <button
+                              type="button"
+                              disabled={idx === arr.length - 1}
+                              onClick={() => handleMoveCategory(cat.id, 1)}
+                              title="Move down"
+                              aria-label={`Move ${cat.name} down`}
+                              className="w-5 h-4 flex items-center justify-center rounded bg-[#141720] hover:bg-[#1E222E] disabled:opacity-25 text-slate-300 text-[10px] leading-none cursor-pointer disabled:cursor-default"
+                            >
+                              &#9660;
+                            </button>
                           </div>
-                          <p className="text-[11px] text-slate-500">
-                            {itemCount} {itemCount === 1 ? "dish" : "dishes"}
-                            {cat.note ? ` · ${cat.note}` : ""}
-                          </p>
+
+                          <div className="min-w-0 cursor-grab active:cursor-grabbing">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="text-slate-200 font-medium truncate">
+                                {cat.name}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleToggleCategoryGroup(cat)}
+                                title="Click to switch between Dishes and Drinks"
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-medium border cursor-pointer transition-colors ${
+                                  catGroup === "drinks"
+                                    ? "bg-sky-500/10 border-sky-500/30 text-sky-300 hover:bg-sky-500/20"
+                                    : "bg-amber-500/10 border-amber-500/30 text-amber-300 hover:bg-amber-500/20"
+                                }`}
+                              >
+                                {catGroup === "drinks" ? "Drinks" : "Dishes"}
+                              </button>
+                              {isCustom && (
+                                <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-[10px]">
+                                  Added
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[11px] text-slate-500">
+                              {itemCount} {itemCount === 1 ? "dish" : "dishes"}
+                              {cat.note ? ` · ${cat.note}` : ""}
+                            </p>
+                          </div>
                         </div>
 
                         {isConfirming ? (
