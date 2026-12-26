@@ -1,9 +1,14 @@
-// Unified storage layer backed by MongoDB (via MONGODB_URI).
+// Unified MongoDB storage layer (primary MONGODB_URI + mirrored backup MONGODB_URI_BACKUP).
 
 import {
   getMongoConfig,
-  readImagesFromMongo,
-  writeImagesToMongo,
+  readMenuFromMongo,
+  upsertDishInMongo,
+  patchDishInMongo,
+  upsertCategoryInMongo,
+  patchCategoryInMongo,
+  reorderCategoriesInMongo,
+  bulkImportMenuToMongo,
   readAdminsFromMongo,
   saveAdminToMongo,
   deleteAdminFromMongo,
@@ -14,8 +19,13 @@ export function getMenuStore() {
   if (!mongo) return null;
   return {
     backend: "MongoDB",
-    read: () => readImagesFromMongo(mongo),
-    write: (updates, replaceAll) => writeImagesToMongo(mongo, updates, replaceAll),
+    readMenu: () => readMenuFromMongo(mongo),
+    upsertDish: (dish) => upsertDishInMongo(mongo, dish),
+    patchDish: (id, fields) => patchDishInMongo(mongo, id, fields),
+    upsertCategory: (cat) => upsertCategoryInMongo(mongo, cat),
+    patchCategory: (id, fields) => patchCategoryInMongo(mongo, id, fields),
+    reorderCategories: (orderedIds) => reorderCategoriesInMongo(mongo, orderedIds),
+    bulkImport: (payload) => bulkImportMenuToMongo(mongo, payload),
   };
 }
 

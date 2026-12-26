@@ -1,11 +1,9 @@
-import React, { useState, useMemo, useRef, useEffect } from "react";
-import { MENU_ITEMS, CATEGORIES } from "../data/menuData";
+import React, { useState, useMemo, useRef, useEffect, useCallback } from "react";
 import MenuHeader from "./MenuHeader";
 import CategoryDrawer from "./CategoryDrawer";
 import CategoryNav from "./CategoryNav";
 import MenuItemCard from "./MenuItemCard";
 import { SearchIcon, CloseIcon } from "./Icons";
-import { resolveMenuData } from "../utils/menuOverrides";
 
 export default function MenuPage() {
   const [searchQuery, setSearchQuery] = useState("");
@@ -14,64 +12,46 @@ export default function MenuPage() {
   const [showScrollTop, setShowScrollTop] = useState(false);
   const [lightbox, setLightbox] = useState(null); // { url, title }
 
-  // Live cloud images fetched from /api/images so updates appear across all phones & browsers
-  const [cloudState, setCloudState] = useState({ configured: false, images: {} });
+  const [dbCategories, setDbCategories] = useState([]);
+  const [dbDishes, setDbDishes] = useState([]);
+  const [menuLoading, setMenuLoading] = useState(true);
+  const [menuError, setMenuError] = useState("");
 
-  // Custom image mappings saved via /admin (fallback when cloud sync is not yet connected)
-  const [customImages, setCustomImages] = useState(() => {
+  const fetchLiveMenu = useCallback(async (fresh = false) => {
     try {
-      const saved = localStorage.getItem("paramount_menu_images");
-      return saved ? JSON.parse(saved) : {};
-    } catch {
-      return {};
+      setMenuError("");
+      const res = await fetch(fresh ? "/api/images?fresh=1" : "/api/images", {
+        cache: fresh ? "no-store" : "default",
+      });
+      if (!res.ok) {
+        throw new Error(`Could not load menu (${res.status})`);
+      }
+      const data = await res.json();
+      if (Array.isArray(data?.categories) && Array.isArray(data?.dishes)) {
+        setDbCategories(data.categories);
+        setDbDishes(data.dishes);
+      } else {
+        throw new Error("Menu database is not configured.");
+      }
+    } catch (err) {
+      setMenuError(err?.message || "Failed to load menu. Please try again.");
+    } finally {
+      setMenuLoading(false);
     }
-  });
-
-  // Fetch live images from backend & listen for updates
-  useEffect(() => {
-    let cancelled = false;
-
-    const fetchCloudImages = async (fresh = false) => {
-      try {
-        const res = await fetch(fresh ? "/api/images?fresh=1" : "/api/images", {
-          cache: fresh ? "no-store" : "default",
-        });
-        if (!res.ok) return;
-        const data = await res.json();
-        if (!cancelled && data && typeof data.images === "object") {
-          setCloudState({
-            configured: Boolean(data.configured),
-            images: data.images || {},
-          });
-        }
-      } catch {
-        // Ignore transient network errors on initial load
-      }
-    };
-
-    const handleLocalSync = () => {
-      try {
-        const saved = localStorage.getItem("paramount_menu_images");
-        if (saved) {
-          setCustomImages(JSON.parse(saved));
-        }
-      } catch {
-        // Ignore storage read errors
-      }
-      fetchCloudImages(true);
-    };
-
-    // Fetch once on initial load (CDN-cached, no background polling to save origin transfer)
-    fetchCloudImages(false);
-
-    window.addEventListener("storage", handleLocalSync);
-    window.addEventListener("paramount_images_updated", handleLocalSync);
-    return () => {
-      cancelled = true;
-      window.removeEventListener("storage", handleLocalSync);
-      window.removeEventListener("paramount_images_updated", handleLocalSync);
-    };
   }, []);
+
+  // Fetch live menu directly from MongoDB on mount (CDN-cached, no polling)
+  useEffect(() => {
+    fetchLiveMenu(false);
+
+    const handleRefresh = () => {
+      fetchLiveMenu(true);
+    };
+    window.addEventListener("paramount_images_updated", handleRefresh);
+    return () => {
+      window.removeEventListener("paramount_images_updated", handleRefresh);
+    };
+  }, [fetchLiveMenu]);
 
   // Close lightbox on Escape key
   useEffect(() => {
@@ -82,15 +62,22 @@ export default function MenuPage() {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, []);
 
-  // Merge default menu items and categories with live cloud overrides (or localStorage fallback)
+  // Active (non-deleted) categories & dishes directly from MongoDB
   const { categories: activeCategories, activeMenuItems } = useMemo(() => {
-    const overrides = cloudState.configured ? cloudState.images : customImages;
-    const resolved = resolveMenuData(MENU_ITEMS, CATEGORIES, overrides);
+    const visibleCats = dbCategories
+      .filter((c) => c && c.id && c.id !== "all" && !c.deleted)
+      .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    const visibleCatIds = new Set(visibleCats.map((c) => c.id));
+
+    const visibleDishes = dbDishes
+      .filter((d) => d && d.id && !d.deleted && visibleCatIds.has(d.category))
+      .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+
     return {
-      categories: resolved.categories,
-      activeMenuItems: resolved.items.map(({ merged }) => merged),
+      categories: [{ id: "all", name: "Full Menu" }, ...visibleCats],
+      activeMenuItems: visibleDishes,
     };
-  }, [cloudState, customImages]);
+  }, [dbCategories, dbDishes]);
 
   const effectiveCategory =
     activeCategory === "all" || activeCategories.some((c) => c.id === activeCategory)
@@ -266,10 +253,29 @@ export default function MenuPage() {
 
       {/* Main Content Area */}
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12">
-        {/* ==================================================== */}
-        {/* SEARCH RESULTS VIEW (Grid Mode for easy scanning)    */}
-        {/* ==================================================== */}
-        {isSearching ? (
+        {menuLoading ? (
+          <div className="py-24 text-center space-y-3">
+            <div className="w-8 h-8 mx-auto rounded-full border-2 border-[#DFB76C] border-t-transparent animate-spin" />
+            <p className="text-xs uppercase tracking-widest text-slate-400 font-semibold">
+              Loading Menu...
+            </p>
+          </div>
+        ) : menuError && activeMenuItems.length === 0 ? (
+          <div className="py-20 text-center space-y-3">
+            <p className="text-base font-bold text-white">Unable to load menu</p>
+            <p className="text-xs text-slate-400">{menuError}</p>
+            <button
+              type="button"
+              onClick={() => {
+                setMenuLoading(true);
+                fetchLiveMenu(true);
+              }}
+              className="mt-2 px-5 py-2 rounded-xl bg-[#DFB76C] text-black font-bold text-xs uppercase tracking-wider cursor-pointer"
+            >
+              Retry
+            </button>
+          </div>
+        ) : isSearching ? (
           <div className="animate-fade-in-up">
             <div className="flex items-baseline justify-between border-b border-[#DFB76C]/20 pb-4 mb-6">
               <div>

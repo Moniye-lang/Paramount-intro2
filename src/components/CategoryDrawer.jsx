@@ -1,11 +1,10 @@
 import React, { useEffect } from "react";
-import { CATEGORIES } from "../data/menuData";
 
 export default function CategoryDrawer({
   isOpen,
   onClose,
   onSelectCategory,
-  categories = CATEGORIES,
+  categories = [],
 }) {
   // Prevent body scroll when drawer is open
   useEffect(() => {

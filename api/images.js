@@ -1,6 +1,6 @@
-// Vercel Serverless API for live menu overrides across all devices.
-// GET is public, ETag-validated, and Edge-CDN cached to minimize Vercel Fast Origin Transfer.
-// POST requires a Bearer JWT.
+// Vercel Serverless API for direct MongoDB `categories` and `dishes` CRUD.
+// - GET is public, ETag-validated, and Edge-CDN cached (15s) to minimize Vercel Fast Origin Transfer.
+// - POST requires a Bearer JWT and mirrors every write to both MONGODB_URI and MONGODB_URI_BACKUP.
 
 import crypto from "node:crypto";
 import { verifyJwt, getBearerToken, parseJsonBody } from "./_jwt.js";
@@ -16,8 +16,6 @@ export default async function handler(req, res) {
     if (wantsFresh) {
       res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
     } else {
-      // Short CDN cache (15s) + ETag (304) so edits show up on all devices quickly
-      // while still preventing repeated origin hits.
       res.setHeader(
         "Cache-Control",
         "public, max-age=5, s-maxage=15, stale-while-revalidate=60"
@@ -25,11 +23,19 @@ export default async function handler(req, res) {
     }
 
     if (!store) {
-      return res.status(200).json({ configured: false, backend: null, images: {} });
+      return res
+        .status(200)
+        .json({ configured: false, backend: null, categories: [], dishes: [] });
     }
+
     try {
-      const images = await store.read();
-      const bodyObj = { configured: true, backend: store.backend, images };
+      const { categories, dishes } = await store.readMenu();
+      const bodyObj = {
+        configured: true,
+        backend: store.backend,
+        categories,
+        dishes,
+      };
       const bodyStr = JSON.stringify(bodyObj);
 
       if (!wantsFresh) {
@@ -44,7 +50,9 @@ export default async function handler(req, res) {
       return res.status(200).json(bodyObj);
     } catch (err) {
       res.setHeader("Cache-Control", "no-store");
-      return res.status(500).json({ configured: true, error: err.message, images: {} });
+      return res
+        .status(500)
+        .json({ configured: true, error: err.message, categories: [], dishes: [] });
     }
   }
 
@@ -67,24 +75,73 @@ export default async function handler(req, res) {
 
     try {
       const body = await parseJsonBody(req);
-      const isReplace = Boolean(body.images && typeof body.images === "object");
-      const updates = isReplace ? body.images : body.updates;
+      const ops = Array.isArray(body.ops) ? body.ops : [body];
+      let warning = null;
 
-      if (!updates || typeof updates !== "object") {
-        return res.status(400).json({ error: "Missing updates or images object." });
+      for (const op of ops) {
+        if (!op || typeof op !== "object") continue;
+        let info = null;
+
+        switch (op.action) {
+          case "upsert_dish":
+            if (!op.dish || typeof op.dish !== "object") {
+              return res.status(400).json({ error: "Missing dish object." });
+            }
+            info = await store.upsertDish(op.dish);
+            break;
+
+          case "patch_dish":
+            if (!op.id || !op.fields || typeof op.fields !== "object") {
+              return res.status(400).json({ error: "Missing dish id or fields." });
+            }
+            info = await store.patchDish(op.id, op.fields);
+            break;
+
+          case "upsert_category":
+            if (!op.category || typeof op.category !== "object") {
+              return res.status(400).json({ error: "Missing category object." });
+            }
+            info = await store.upsertCategory(op.category);
+            break;
+
+          case "patch_category":
+            if (!op.id || !op.fields || typeof op.fields !== "object") {
+              return res.status(400).json({ error: "Missing category id or fields." });
+            }
+            info = await store.patchCategory(op.id, op.fields);
+            break;
+
+          case "reorder_categories":
+            if (!Array.isArray(op.orderedIds)) {
+              return res.status(400).json({ error: "Missing orderedIds array." });
+            }
+            info = await store.reorderCategories(op.orderedIds);
+            break;
+
+          case "bulk_import":
+            info = await store.bulkImport({
+              categories: op.categories,
+              dishes: op.dishes,
+            });
+            break;
+
+          default:
+            return res.status(400).json({ error: `Unsupported action: ${op.action || "none"}` });
+        }
+
+        if (info?.warning) warning = info.warning;
       }
 
-      const writeInfo = await store.write(updates, isReplace);
       return res.status(200).json({
         ok: true,
         backend: store.backend,
         updatedAt: Date.now(),
-        ...(writeInfo?.warning ? { warning: writeInfo.warning } : {}),
+        ...(warning ? { warning } : {}),
       });
     } catch (err) {
       return res
         .status(500)
-        .json({ error: err.message || "Failed to save changes online." });
+        .json({ error: err.message || "Failed to save changes to database." });
     }
   }
 

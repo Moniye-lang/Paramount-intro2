@@ -1,7 +1,6 @@
 import React, { useRef, useEffect } from "react";
-import { CATEGORIES } from "../data/menuData";
 
-export default function CategoryNav({ activeCategory, onSelectCategory, categories = CATEGORIES }) {
+export default function CategoryNav({ activeCategory, onSelectCategory, categories = [] }) {
   const scrollRef = useRef(null);
 
   useEffect(() => {
